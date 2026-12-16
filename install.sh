@@ -40,7 +40,8 @@ arch="$(uname -m)"; case "$arch" in x86_64|aarch64|arm64) ;; *) echo "Unsupporte
 avail_kb="$(df -Pk "$ROOT" | awk 'NR==2 {print $4}')"
 if (( avail_kb < 3145728 )); then echo 'At least 3 GiB free space is recommended for images, metadata, and build layers.' >&2; exit 2; fi
 if [[ -r /proc/meminfo ]]; then mem_kb="$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)"; if [[ -n "$mem_kb" ]] && (( mem_kb < 1500000 )); then echo 'Warning: under 1.5 GiB RAM is available. Jellyfin may be slow during its first library scan.'; fi; fi
-mkdir -p Media/{Movies,TV\ Shows,Documentaries,Anime,Home\ Videos,Incoming} data/jellyfin/{config,cache} backups
+mkdir -p Media/{Movies,TV\ Shows,Documentaries,Anime,Home\ Videos,Incoming} data/jellyfin/{config,cache} data/cinematic backups
+chmod 700 data/cinematic
 if [[ ! -f .env ]]; then cp .env.example .env; fi
 
 lan_ip="$(python3 - <<'PY'
@@ -77,6 +78,19 @@ for line in lines:
     out.append(line)
 if not found: out.append('CINEMATIC_BIND='+discovered)
 p.write_text('\n'.join(out)+'\n')
+PY
+python3 - "$ROOT/.env" "$(id -u)" "$(id -g)" <<'PY'
+from pathlib import Path
+import sys
+p=Path(sys.argv[1]); lines=p.read_text().splitlines() if p.exists() else []
+values={'CINEMATIC_UID':sys.argv[2],'CINEMATIC_GID':sys.argv[3]}
+for key,value in values.items():
+    for i,line in enumerate(lines):
+        if line.startswith(key+'='):
+            lines[i]=key+'='+value
+            break
+    else: lines.append(key+'='+value)
+p.write_text('\n'.join(lines)+'\n')
 PY
 bind="$(awk -F= '/^CINEMATIC_BIND=/{print $2}' .env)"; bind="${bind:-127.0.0.1}"
 if docker_cmd container inspect cinematic-jellyfin >/dev/null 2>&1; then

@@ -7,12 +7,26 @@ PRIVATE="${CINEMATIC_PRIVATE:-$HOME/.local/share/cinematic}"
 MODE="${CINEMATIC_MODE:-native}"
 MEDIA="${CINEMATIC_MEDIA:-$HOME/storage/shared/Cinematic}"
 JF_URL="${CINEMATIC_JELLYFIN_URL:-http://127.0.0.1:8096}"
+PORT="${CINEMATIC_PORT:-8080}"
+BIND="${CINEMATIC_BIND:-0.0.0.0}"
 RUN="$PRIVATE/run"; LOG="$PRIVATE/logs"
-mkdir -p "$RUN" "$LOG"
+mkdir -p "$RUN" "$LOG" "$PRIVATE/config"
+chmod 700 "$PRIVATE/config"
+
+pid_matches() {
+  local pid="$1" expected="$2" actual
+  [[ "$pid" =~ ^[0-9]+$ && -r "/proc/$pid/cmdline" ]] || return 1
+  actual="$(tr '\0' ' ' < "/proc/$pid/cmdline")"
+  [[ "$actual" == *"$expected"* ]]
+}
+
+port_available() {
+  ! ss -H -ltn "sport = :$1" 2>/dev/null | grep -q .
+}
 
 native_server() {
   local ffmpeg=''
-  for candidate in "$PREFIX/bin/ffmpeg" "$PREFIX/lib/jellyfin-ffmpeg/ffmpeg"; do [[ -x "$candidate" ]] && ffmpeg="$candidate" && break; done
+  for candidate in "$PREFIX/opt/jellyfin/bin/ffmpeg" "$PREFIX/bin/ffmpeg" "$PREFIX/lib/jellyfin-ffmpeg/ffmpeg"; do [[ -x "$candidate" ]] && ffmpeg="$candidate" && break; done
   local args=(--datadir "$PRIVATE/jellyfin/data" --configdir "$PRIVATE/jellyfin/config" --cachedir "$PRIVATE/jellyfin/cache")
   [[ -n "$ffmpeg" ]] && args+=(--ffmpeg "$ffmpeg")
   exec jellyfin "${args[@]}"
@@ -48,6 +62,7 @@ supervise() {
     [[ -n "$gateway_pid" ]] && kill "$gateway_pid" 2>/dev/null || true
     [[ -n "$server_pid" ]] && wait "$server_pid" 2>/dev/null || true
     [[ -n "$gateway_pid" ]] && wait "$gateway_pid" 2>/dev/null || true
+    if [[ "$MODE" == proot ]] && command -v proot-distro >/dev/null 2>&1; then proot-distro kill cinematic >/dev/null 2>&1 || true; fi
     command -v termux-wake-unlock >/dev/null 2>&1 && termux-wake-unlock || true
     rm -f "$RUN/supervisor.pid" "$RUN/jellyfin.pid" "$RUN/gateway.pid"
   }
@@ -67,7 +82,7 @@ supervise() {
       server_pid=$!; echo "$server_pid" > "$RUN/jellyfin.pid"
     fi
     if [[ -z "$gateway_pid" ]] || ! kill -0 "$gateway_pid" 2>/dev/null; then
-      LISTEN_ADDR=':8080' STATIC_DIR="$ROOT/dist" JELLYFIN_URL="$JF_URL" \
+      LISTEN_ADDR="$BIND:$PORT" STATIC_DIR="$ROOT/dist" JELLYFIN_URL="$JF_URL" MEDIA_DIR="$MEDIA" CINEMATIC_CONFIG_DIR="$PRIVATE/config" \
         "$PRIVATE/bin/cinematic-gateway" >>"$LOG/gateway.log" 2>&1 &
       gateway_pid=$!; echo "$gateway_pid" > "$RUN/gateway.pid"
     fi
@@ -76,23 +91,30 @@ supervise() {
 }
 
 start_service() {
-  if [[ -f "$RUN/supervisor.pid" ]] && kill -0 "$(cat "$RUN/supervisor.pid")" 2>/dev/null; then echo 'Cinematic is already running.'; return 0; fi
+  if [[ -f "$RUN/supervisor.pid" ]] && pid_matches "$(cat "$RUN/supervisor.pid")" 'termux-manager.sh _supervise'; then echo 'Cinematic is already running.'; return 0; fi
+  rm -f "$RUN/supervisor.pid" "$RUN/jellyfin.pid" "$RUN/gateway.pid"
   [[ -x "$PRIVATE/bin/cinematic-gateway" ]] || { echo 'Gateway is missing; rerun bash install.sh.' >&2; return 2; }
+  if ! port_available "$PORT"; then echo "Port $PORT is already in use. Stop the conflicting service or set CINEMATIC_PORT in $CONFIG and restart." >&2; return 2; fi
   nohup bash "$ROOT/scripts/termux-manager.sh" _supervise >/dev/null 2>&1 &
   local pid=$!
   for _ in {1..20}; do
     [[ -f "$RUN/supervisor.pid" ]] && break
     sleep 0.25
   done
-  [[ -f "$RUN/supervisor.pid" ]] || { echo "Supervisor failed to start; inspect $LOG." >&2; return 1; }
+  [[ -f "$RUN/supervisor.pid" ]] && pid_matches "$(cat "$RUN/supervisor.pid")" 'termux-manager.sh _supervise' || { echo "Supervisor failed to start; inspect $LOG." >&2; return 1; }
   echo 'Cinematic supervisor started.'
 }
 
 stop_service() {
-  if [[ ! -f "$RUN/supervisor.pid" ]]; then echo 'Cinematic is stopped.'; return 0; fi
+  if [[ ! -f "$RUN/supervisor.pid" ]] || ! pid_matches "$(cat "$RUN/supervisor.pid")" 'termux-manager.sh _supervise'; then
+    rm -f "$RUN/supervisor.pid" "$RUN/jellyfin.pid" "$RUN/gateway.pid"
+    if [[ "$MODE" == proot ]] && command -v proot-distro >/dev/null 2>&1; then proot-distro kill cinematic >/dev/null 2>&1 || true; fi
+    echo 'Cinematic is stopped.'; return 0
+  fi
   local pid; pid="$(cat "$RUN/supervisor.pid")"
   kill -TERM "$pid" 2>/dev/null || true
-  for _ in {1..20}; do kill -0 "$pid" 2>/dev/null || break; sleep 0.25; done
+  for _ in {1..40}; do pid_matches "$pid" 'termux-manager.sh _supervise' || break; sleep 0.25; done
+  if pid_matches "$pid" 'termux-manager.sh _supervise'; then echo 'Supervisor did not stop cleanly; inspect cinematic logs.' >&2; return 1; fi
   rm -f "$RUN/supervisor.pid" "$RUN/jellyfin.pid" "$RUN/gateway.pid"
   echo 'Cinematic stopped.'
 }
@@ -103,11 +125,11 @@ case "${1:-help}" in
   stop) stop_service ;;
   restart) stop_service; start_service ;;
   status)
-    if [[ -f "$RUN/supervisor.pid" ]] && kill -0 "$(cat "$RUN/supervisor.pid")" 2>/dev/null; then
+    if [[ -f "$RUN/supervisor.pid" ]] && pid_matches "$(cat "$RUN/supervisor.pid")" 'termux-manager.sh _supervise'; then
       echo "Supervisor: running (pid $(cat "$RUN/supervisor.pid")); mode: $MODE"
     else echo 'Supervisor: stopped'; fi
     for service in jellyfin gateway; do
-      if curl -fsS --max-time 2 "http://127.0.0.1:$([[ "$service" == jellyfin ]] && echo 8096 || echo 8080)/$([[ "$service" == jellyfin ]] && echo health || echo healthz)" >/dev/null 2>&1; then echo "$service: healthy"; else echo "$service: unavailable"; fi
+      if curl -fsS --max-time 2 "http://127.0.0.1:$([[ "$service" == jellyfin ]] && echo 8096 || echo "$PORT")/$([[ "$service" == jellyfin ]] && echo health || echo healthz)" >/dev/null 2>&1; then echo "$service: healthy"; else echo "$service: unavailable"; fi
     done
     echo "Media: $MEDIA" ;;
   logs)
@@ -120,15 +142,16 @@ case "${1:-help}" in
     command -v jellyfin >/dev/null 2>&1 && echo 'Native Jellyfin binary: found' || echo 'Native Jellyfin binary: not installed (PRoot may be active)'
     command -v ffmpeg >/dev/null 2>&1 && ffmpeg -version | head -n 1 || echo 'Host FFmpeg: not found'
     curl -fsS --max-time 2 http://127.0.0.1:8096/health >/dev/null && echo 'Jellyfin HTTP health: healthy' || echo 'Jellyfin HTTP health: failed (check cinematic logs jellyfin)'
-    curl -fsS --max-time 2 http://127.0.0.1:8080/healthz >/dev/null && echo 'Gateway health: healthy' || echo 'Gateway health: failed (check cinematic logs gateway)'
+    curl -fsS --max-time 2 "http://127.0.0.1:$PORT/healthz" >/dev/null && echo 'Gateway health: healthy' || echo 'Gateway health: failed (check cinematic logs gateway)'
     echo 'Hardware transcoding is not assumed on Android; Direct Play is recommended.'
     echo 'For background use, disable Android battery optimization for Termux and keep the wake lock enabled.' ;;
   network)
+    if [[ "$BIND" == 127.0.0.1 ]]; then echo 'Gateway binding: this device only (complete first-run setup with cinematic setup to enable LAN access).'; fi
     echo 'Local IPv4 addresses:'
     ip -4 -o addr show scope global 2>/dev/null | awk '{print "  " $2 " " $4}' || true
     if [[ -n "${CINEMATIC_TAILSCALE_IP:-}" ]]; then
       echo "Tailscale: $CINEMATIC_TAILSCALE_IP"
-      echo "Cinematic: http://${CINEMATIC_TAILSCALE_IP}:8080"
+      echo "Cinematic: http://${CINEMATIC_TAILSCALE_IP}:$PORT"
     elif command -v tailscale >/dev/null 2>&1 && tailscale ip -4 >/dev/null 2>&1; then
       echo "Tailscale: $(tailscale ip -4 | head -n 1)"
     else
@@ -152,7 +175,7 @@ path=Path(sys.argv[1]); lines=path.read_text().splitlines()
 lines=["CINEMATIC_TAILSCALE_IP='"+sys.argv[2]+"'" if x.startswith("CINEMATIC_TAILSCALE_IP=") else x for x in lines]
 path.write_text("\n".join(lines)+"\n")
 PY
-          echo "Cinematic: http://${manual_tail_ip}:8080"
+          echo "Cinematic: http://${manual_tail_ip}:$PORT"
         else
           echo 'That is not an IPv4 address in Tailscale range 100.64.0.0/10; no address was saved.'
         fi
@@ -162,20 +185,36 @@ PY
     fi ;;
   scan)
     python "$ROOT/scripts/refresh-jellyfin.py" "$JF_URL" ;;
+  setup)
+    if [[ "$MODE" == external ]]; then echo 'The connected Jellyfin server owns its first-run setup; open its administration page.'; exit 2; fi
+    CINEMATIC_MEDIA_ROOT="$MEDIA" python "$ROOT/scripts/setup-jellyfin.py" "http://127.0.0.1:$PORT/jellyfin"
+    wizard_status="$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:8096/Startup/Configuration || true)"
+    if [[ "$wizard_status" == 404 ]]; then
+      if [[ "$BIND" == 127.0.0.1 ]]; then
+        sed -i 's/^CINEMATIC_BIND=.*/CINEMATIC_BIND=0.0.0.0/' "$CONFIG"
+        echo 'First-run setup completed. Enabling LAN access.'
+        stop_service; exec bash "$ROOT/scripts/termux-manager.sh" start
+      fi
+    else
+      echo "Jellyfin setup is incomplete (HTTP $wizard_status). The gateway remains available only on this device." >&2
+      exit 1
+    fi ;;
   backup)
     backup_dir="$PRIVATE/backups"
     mkdir -p "$backup_dir"; chmod 700 "$backup_dir"; stamp="$(date -u +%Y%m%dT%H%M%SZ)"
     was_running=0
-    if [[ -f "$RUN/supervisor.pid" ]] && kill -0 "$(cat "$RUN/supervisor.pid")" 2>/dev/null; then was_running=1; fi
+    if [[ -f "$RUN/supervisor.pid" ]] && pid_matches "$(cat "$RUN/supervisor.pid")" 'termux-manager.sh _supervise'; then was_running=1; fi
     if (( was_running )); then stop_service; fi
     restart_after_backup() { if (( was_running )); then start_service >/dev/null; fi; }
     trap restart_after_backup EXIT
     if [[ "$MODE" == proot ]]; then
-      rootfs="$PREFIX/var/lib/proot-distro/installed-rootfs/cinematic"
-      [[ -d "$rootfs" ]] || { echo 'PRoot root filesystem not found; use proot-distro list and check installation.' >&2; exit 2; }
-      tar -czf "$backup_dir/cinematic-termux-$stamp.tar.gz" -C "$(dirname "$rootfs")" cinematic
+      proot-distro backup cinematic --output "$backup_dir/cinematic-proot-$stamp.tar.gz"
+      tar -czf "$backup_dir/cinematic-termux-$stamp.tar.gz" -C "$CONFIG" server.env -C "$backup_dir" "cinematic-proot-$stamp.tar.gz"
+      rm -f "$backup_dir/cinematic-proot-$stamp.tar.gz"
     else
-      tar -czf "$backup_dir/cinematic-termux-$stamp.tar.gz" -C "$HOME/.local/share" cinematic -C "$HOME/.config" cinematic
+      tar -czf "$backup_dir/cinematic-termux-$stamp.tar.gz" \
+        --exclude='cinematic/backups' --exclude='cinematic/logs' --exclude='cinematic/run' \
+        -C "$HOME/.local/share" cinematic -C "$HOME/.config" cinematic
     fi
     trap - EXIT
     restart_after_backup
@@ -194,7 +233,7 @@ EOF
     cat <<'EOF'
 Cinematic for Termux
   start | stop | restart | status | logs [gateway|jellyfin]
-  doctor | network | scan | backup | boot-enable
+  doctor | network | scan | setup | backup | boot-enable
 
 Media files stay in Android shared storage. Jellyfin configuration and accounts
 stay in Termux private storage. Android may still stop background services.

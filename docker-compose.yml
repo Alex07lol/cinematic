@@ -7,7 +7,7 @@ services:
     volumes:
       - ./data/jellyfin/config:/config
       - ./data/jellyfin/cache:/cache
-      - ./Media:/media:ro
+      - ./Media:/media:rw
     expose:
       - "8096"
     environment:
@@ -31,5 +31,12 @@ services:
       - LISTEN_ADDR=:8080
       - STATIC_DIR=/app/web
       - JELLYFIN_URL=http://jellyfin:8096
+      - MEDIA_DIR=/media
+      - CINEMATIC_CONFIG_DIR=/config/cinematic
+      - MAX_UPLOAD_BYTES=${MAX_UPLOAD_BYTES:-107374182400}
+    user: "${CINEMATIC_UID:-1000}:${CINEMATIC_GID:-1000}"
+    volumes:
+      - ./Media:/media:rw
+      - ./data/cinematic:/config/cinematic
     ports:
       - "${CINEMATIC_BIND:-127.0.0.1}:${CINEMATIC_PORT:-8080}:8080"

@@ -12,7 +12,7 @@ The app can also connect to an existing Jellyfin server by entering its base URL
 
 ## Implemented but not physically validated
 
-- Termux setup requests Android shared storage, creates the standard media folders, builds the static frontend and ARM64/x86_64 Go gateway, checks a native Jellyfin package by starting it and probing HTTP health, and installs Jellyfin in a dedicated Debian PRoot container when the native path is unavailable or unhealthy.
+- Termux setup requests Android shared storage, verifies it is writable, creates the standard media folders, builds the static frontend and Android ARM64/x86_64 Go gateway, checks a native Jellyfin package by starting it and probing HTTP health, and installs Jellyfin in a dedicated Debian PRoot container when the native path is unavailable or unhealthy. Managed Jellyfin binds to loopback and disables discovery/UPnP; the gateway becomes LAN-accessible only after initial account setup completes.
 - Termux process supervision, wake lock, logs, status/doctor/network/scan/backup commands, and an optional Termux:Boot hook are included. Jellyfin config and user data stay in Termux private storage; media lives in shared storage. Android battery and memory policies can still terminate background services.
 - Termux uses the Android Tailscale app on unrooted phones. The installer does not create a system VPN from a daemon inside Termux or PRoot.
 

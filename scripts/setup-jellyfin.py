@@ -19,11 +19,14 @@ class Jellyfin:
 
     def request(self, method: str, path: str, payload=None):
         data = None if payload is None else json.dumps(payload).encode()
-        headers = {"Accept": "application/json"}
+        headers = {
+            "Accept": "application/json",
+            "Authorization": 'MediaBrowser Client="Cinematic setup", Device="Installer", DeviceId="cinematic-installer", Version="0.1.0"',
+        }
         if data is not None:
             headers["Content-Type"] = "application/json"
         if self.token:
-            headers["X-Emby-Token"] = self.token
+            headers["Authorization"] = f'MediaBrowser Client="Cinematic setup", Device="Installer", DeviceId="cinematic-installer", Version="0.1.0", Token="{self.token}"'
         request = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(request, timeout=8) as response:
@@ -69,6 +72,13 @@ def main() -> int:
             print("Passwords did not match.")
             continue
         break
+
+    # Jellyfin 12 initializes the first-user setup state through this read.
+    # Without it, POST /Startup/User may return 404 on a fresh server.
+    status, _ = jf.request("GET", "/Startup/User")
+    if status != 200:
+        print(f"Could not initialize Jellyfin's first-user setup (HTTP {status}). Finish setup at {base}/admin.", file=sys.stderr)
+        return 1
 
     calls = [
         ("/Startup/Configuration", {"ServerName": "Cinematic", "UICulture": "en-US", "MetadataCountryCode": "US", "PreferredMetadataLanguage": "en"}),

@@ -29,6 +29,8 @@ The installer prompts for the primary Jellyfin username and password without ech
 
 The gateway serves the app on port 8080 and proxies Jellyfin under `/jellyfin`; Jellyfin's own administration screen is at `/admin`. On first setup the host binds to a detected private LAN address, or loopback if no RFC1918 address is found. The installer can install and authenticate Tailscale, then configure Tailscale Serve for HTTPS access inside the tailnet. It never enables Funnel. Sign in through the official authentication URL when requested.
 
+Administrators can save an OpenRouter key from the account menu. The key is stored in the server's private `data/cinematic/openrouter.json` file with owner-only permissions. The local-network-only **Upload** button accepts movie files, streams them to temporary storage, samples a couple of frames with FFmpeg, and asks the selected OpenRouter vision model to identify the movie. The original video is not sent to OpenRouter. A configured image model can create an original poster after identification; image generation is optional and may incur separate OpenRouter charges. Cinematic places the movie under `Media/Movies/<title> (year)/` and reads its resolution from the video stream. Uploading a different resolution adds another edition; a second copy at the same resolution is rejected. The upload endpoint denies Tailscale IPv4/IPv6 clients and Tailscale Serve identity headers. Copying files into folders remains available as usual.
+
 ```bash
 ./cinematic status
 ./cinematic logs gateway
@@ -48,11 +50,14 @@ npm run dev
 
 The Vite development server proxies `/jellyfin` to `localhost:8096`. For a production build, run `npm run build`; the gateway serves the resulting `dist/` assets. Dependencies are pinned in `package.json` and `package-lock.json`.
 
+During playback, the player offers Auto/original and source-bounded quality caps, audio track selection, embedded subtitles, 15-second skip controls, and remote subtitle search through Jellyfin subtitle providers. To search OpenSubtitles, install and configure its Jellyfin plugin and provider credentials in Jellyfin Dashboard > Plugins. Search results show provider release labels when available; a subtitle release label is not a guarantee that its timing matches your copy.
+
 ## Features in this release
 
 - Cinematic dark responsive home, collection pages, detail pages, search, mobile layout, and a remote-oriented `/tv` presentation.
 - Jellyfin password authentication, per-user library queries, search, continue watching, favorites, watched state, and library refresh.
 - Jellyfin playback-info negotiation, HTML video/HLS.js playback, resume position, start/progress/stop reporting, basic seek/volume/fullscreen/subtitle controls, and keyboard shortcuts.
+- Local-network administrator uploads with streamed temporary files, FFprobe resolution inspection, OpenRouter frame-based title matching, duplicate-resolution checks, and optional generated posters.
 - Same-origin Go gateway with Jellyfin reverse proxy, WebSocket and byte-range support from Go's reverse proxy, SPA routes, health endpoint, and security response headers.
 - Docker Compose persistence for Jellyfin config/cache, media directories, service health checks, and restart policy.
 - CLI commands for Compose lifecycle, logs, health checks, network status, library refresh, backups, updates, and safe container removal.
@@ -61,9 +66,11 @@ The app uses a normal Jellyfin user token. It never asks for or embeds Jellyfin'
 
 ### Android / Termux server
 
-Install Termux from its official source, clone this project, then run `bash install.sh`. The installer requests shared-storage permission, builds the static web app and Go gateway, checks the native Jellyfin package by starting it and probing `/health`, and installs Jellyfin in a dedicated Debian PRoot environment if the native package is unavailable or fails that check. It creates `~/storage/shared/Cinematic/{Movies,TV Shows,Documentaries,Anime,Home Videos,Incoming}`; fresh Jellyfin setup scans each folder, including `Incoming` for mixed media. Files stay where you put them. Jellyfin config and accounts remain in Termux private storage. PRoot needs several GiB of private storage and may use more RAM than a native build.
+Install Termux from its official source, clone this project, then run `bash install.sh`. The installer requests shared-storage permission and verifies write access, builds from the locked npm dependency file, checks the native Jellyfin package by starting it and probing `/health`, and installs Jellyfin in a dedicated Debian PRoot environment if the native package is unavailable or fails that check. The PRoot path verifies Jellyfin's repository installer checksum before running it. It creates `~/storage/shared/Cinematic/{Movies,TV Shows,Documentaries,Anime,Home Videos,Incoming}`; fresh Jellyfin setup scans each folder, including `Incoming` for mixed media. Files stay where you put them. Jellyfin config and accounts remain in Termux private storage. PRoot needs several GiB of private storage and may use more RAM than a native build. The gateway stays on loopback until the first-run wizard completes.
 
-The app is served on port 8080. Use `cinematic status`, `cinematic logs`, `cinematic doctor`, `cinematic scan`, `cinematic backup`, `cinematic boot-enable`, `cinematic start`, and `cinematic stop` to manage it. `boot-enable` writes a Termux:Boot hook; install the official Termux:Boot add-on and open it once. Disable Android battery optimization for Termux and keep the wake lock enabled for background playback. Android may still terminate background services, so uninterrupted phone-server uptime is not guaranteed.
+The app is served on port 8080. Use `cinematic status`, `cinematic logs`, `cinematic doctor`, `cinematic scan`, `cinematic setup`, `cinematic backup`, `cinematic boot-enable`, `cinematic start`, and `cinematic stop` to manage it. `boot-enable` writes a Termux:Boot hook; install the official Termux:Boot add-on and open it once. Disable Android battery optimization for Termux and keep the wake lock enabled for background playback. Android may still terminate background services, so uninterrupted phone-server uptime is not guaranteed.
+
+Termux remains an experimental deployment target until the installer, playback, background behavior, storage permissions, and recovery flow have been exercised on physical Android devices. Cross-compilation and desktop checks do not establish Android production readiness.
 
 On an unrooted phone, Tailscale connectivity comes from the official Android Tailscale app and its VPN permission. Install it from [tailscale.com/download/android](https://tailscale.com/download/android), sign into the same tailnet as your clients, then open the phone's Tailscale IP on port 8080. The Termux installer does not run a Linux Tailscale daemon inside PRoot.
 
