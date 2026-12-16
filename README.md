@@ -1,0 +1,72 @@
+# Cinematic
+
+Cinematic is an independent, responsive web client for a personal Jellyfin library. Jellyfin remains the source of truth for users, metadata, favorites, watched state, and playback history. Cinematic does not ship sample catalog data or a replacement media database.
+
+## Current release
+
+This repository contains a working web client, a small Go static and reverse proxy gateway, and a Docker Compose deployment for Linux hosts. The browser application uses Jellyfin's documented REST API and supports Jellyfin 10.11 and 12 API shapes where they overlap. It does not yet implement the full cross-platform specification: see [platform support and limitations](docs/platform-support.md).
+
+Open the no-login visual showcase at `/?preview=1`. It has working browse, search, details, and My List interactions. Its sample titles are illustrative; the regular `/` app still reads its catalog from Jellyfin.
+
+Desktop preview (1366 × 768):
+
+![Cinematic desktop visual preview](docs/screenshots/preview-desktop-1366x768.png)
+
+Mobile preview (360 × 800):
+
+![Cinematic mobile visual preview](docs/screenshots/preview-mobile-360x800.png)
+
+### Quick start on Linux
+
+On Ubuntu, Debian, Linux Mint, Raspberry Pi OS 64-bit, Fedora, Arch, and CachyOS (`x86_64`/ARM64), the installer can add Docker Engine and Compose v2 from the distribution's or Docker's package repository when they are missing. It asks before installing system packages and uses `sudo` when needed. It also checks disk/RAM, creates the media directories, and refuses to take over an unrelated `cinematic-jellyfin` container.
+
+```bash
+cd cinematic
+bash install.sh
+```
+
+The installer prompts for the primary Jellyfin username and password without echoing or saving the password, completes Jellyfin's first-run wizard through its startup API, and adds Movies, TV Shows, Documentaries, Anime, Home Videos, and Incoming libraries. Copy files to the matching folders under `Media/`; Jellyfin scans them and Cinematic reads their metadata. `Incoming/` accepts mixed movies and episodes for a simple drop folder; files are scanned in place and are not automatically moved into the other folders.
+
+The gateway serves the app on port 8080 and proxies Jellyfin under `/jellyfin`; Jellyfin's own administration screen is at `/admin`. On first setup the host binds to a detected private LAN address, or loopback if no RFC1918 address is found. The installer can install and authenticate Tailscale, then configure Tailscale Serve for HTTPS access inside the tailnet. It never enables Funnel. Sign in through the official authentication URL when requested.
+
+```bash
+./cinematic status
+./cinematic logs gateway
+./cinematic logs jellyfin
+./cinematic doctor
+./cinematic backup
+```
+
+Set `CINEMATIC_PORT` and `CINEMATIC_BIND` in `.env` before installation to choose a port or bind address. The default install binds only to the detected private LAN interface. For remote access, use Tailscale Serve; the installer asks before installing or connecting Tailscale and preserves an existing Serve configuration.
+
+### Development
+
+```bash
+npm install
+npm run dev
+```
+
+The Vite development server proxies `/jellyfin` to `localhost:8096`. For a production build, run `npm run build`; the gateway serves the resulting `dist/` assets. Dependencies are pinned in `package.json` and `package-lock.json`.
+
+## Features in this release
+
+- Cinematic dark responsive home, collection pages, detail pages, search, mobile layout, and a remote-oriented `/tv` presentation.
+- Jellyfin password authentication, per-user library queries, search, continue watching, favorites, watched state, and library refresh.
+- Jellyfin playback-info negotiation, HTML video/HLS.js playback, resume position, start/progress/stop reporting, basic seek/volume/fullscreen/subtitle controls, and keyboard shortcuts.
+- Same-origin Go gateway with Jellyfin reverse proxy, WebSocket and byte-range support from Go's reverse proxy, SPA routes, health endpoint, and security response headers.
+- Docker Compose persistence for Jellyfin config/cache, media directories, service health checks, and restart policy.
+- CLI commands for Compose lifecycle, logs, health checks, network status, library refresh, backups, updates, and safe container removal.
+
+The app uses a normal Jellyfin user token. It never asks for or embeds Jellyfin's server API key. The token is kept in browser local storage so sign-in persists on that device; sign out removes it. Do not use Cinematic over untrusted plain HTTP networks.
+
+### Android / Termux server
+
+Install Termux from its official source, clone this project, then run `bash install.sh`. The installer requests shared-storage permission, builds the static web app and Go gateway, checks the native Jellyfin package by starting it and probing `/health`, and installs Jellyfin in a dedicated Debian PRoot environment if the native package is unavailable or fails that check. It creates `~/storage/shared/Cinematic/{Movies,TV Shows,Documentaries,Anime,Home Videos,Incoming}`; fresh Jellyfin setup scans each folder, including `Incoming` for mixed media. Files stay where you put them. Jellyfin config and accounts remain in Termux private storage. PRoot needs several GiB of private storage and may use more RAM than a native build.
+
+The app is served on port 8080. Use `cinematic status`, `cinematic logs`, `cinematic doctor`, `cinematic scan`, `cinematic backup`, `cinematic boot-enable`, `cinematic start`, and `cinematic stop` to manage it. `boot-enable` writes a Termux:Boot hook; install the official Termux:Boot add-on and open it once. Disable Android battery optimization for Termux and keep the wake lock enabled for background playback. Android may still terminate background services, so uninterrupted phone-server uptime is not guaranteed.
+
+On an unrooted phone, Tailscale connectivity comes from the official Android Tailscale app and its VPN permission. Install it from [tailscale.com/download/android](https://tailscale.com/download/android), sign into the same tailnet as your clients, then open the phone's Tailscale IP on port 8080. The Termux installer does not run a Linux Tailscale daemon inside PRoot.
+
+## License
+
+The project code is MIT licensed. Jellyfin and included dependencies retain their own licenses. This project is independent and is not affiliated with Jellyfin.

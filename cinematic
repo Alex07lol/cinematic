@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT"
+cmd="${1:-help}"
+if [[ -n "${TERMUX_VERSION:-}" || "${PREFIX:-}" == *com.termux* ]]; then
+  exec bash "$ROOT/scripts/termux-manager.sh" "$@"
+fi
+docker_cmd() { if docker info >/dev/null 2>&1; then docker "$@"; elif command -v sudo >/dev/null 2>&1 && sudo docker info >/dev/null 2>&1; then sudo docker "$@"; else echo 'Docker daemon is unavailable.' >&2; return 2; fi; }
+compose() { docker_cmd compose -f "$ROOT/docker-compose.yml" "$@"; }
+port() { if [[ -n "${CINEMATIC_PORT:-}" ]]; then printf '%s' "$CINEMATIC_PORT"; elif [[ -f "$ROOT/.env" ]]; then awk -F= '/^CINEMATIC_PORT=/{print $2}' "$ROOT/.env"; else printf '8080'; fi; }
+bind_addr() { local value=''; if [[ -n "${CINEMATIC_BIND:-}" ]]; then value="$CINEMATIC_BIND"; elif [[ -f "$ROOT/.env" ]]; then value="$(awk -F= '/^CINEMATIC_BIND=/{print $2}' "$ROOT/.env")"; fi; printf '%s' "${value:-127.0.0.1}"; }
+need_docker() { command -v docker >/dev/null && docker compose version >/dev/null 2>&1 || { echo 'Docker Compose v2 is required.' >&2; exit 2; }; docker_cmd info >/dev/null; }
+case "$cmd" in
+  start) need_docker; compose up -d ;;
+  stop) need_docker; compose stop ;;
+  restart) need_docker; compose restart ;;
+  status)
+    need_docker; compose ps
+    if command -v curl >/dev/null; then curl -fsS "http://$(bind_addr):$(port)/healthz" || true; fi ;;
+  logs) need_docker; compose logs --tail=200 -f "${2:-gateway}" ;;
+  doctor)
+    printf 'Platform: '; uname -srm
+    printf 'Project: %s\n' "$ROOT"
+    if command -v free >/dev/null; then free -h | awk 'NR==1 || NR==2'; fi
+    df -h "$ROOT"
+    if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then compose ps; else echo 'Docker Compose is missing.'; fi
+    if command -v curl >/dev/null; then curl -fsS "http://$(bind_addr):$(port)/healthz" || echo 'Gateway/Jellyfin health check failed.'; fi
+    if command -v tailscale >/dev/null; then tailscale status --peers=false || true; else echo 'Tailscale is not installed.'; fi ;;
+  network)
+    if command -v ip >/dev/null; then ip -4 -o addr show scope global | awk '{print $4}'; fi
+    if command -v tailscale >/dev/null; then tailscale ip -4 || echo 'Tailscale is disconnected.'; else echo 'Tailscale is not installed.'; fi ;;
+  scan)
+    need_docker
+    python3 - "http://$(bind_addr):$(port)/jellyfin/Library/Refresh" <<'PY'
+import getpass, sys, urllib.error, urllib.request
+token = getpass.getpass('Jellyfin administrator user token (input hidden): ')
+request = urllib.request.Request(sys.argv[1], headers={'X-Emby-Token': token}, method='POST')
+try:
+    with urllib.request.urlopen(request, timeout=15): pass
+except urllib.error.HTTPError as error:
+    print(f'Jellyfin rejected the refresh request (HTTP {error.code}).', file=sys.stderr); raise SystemExit(1)
+except OSError as error:
+    print(f'Could not reach Jellyfin: {error}', file=sys.stderr); raise SystemExit(1)
+print('Jellyfin library refresh requested.')
+PY
+    ;;
+  backup)
+    need_docker; mkdir -p "$ROOT/backups"; stamp="$(date -u +%Y%m%dT%H%M%SZ)"; was_running=0
+    if compose ps --status running --services | grep -q '^jellyfin$'; then was_running=1; fi
+    compose stop jellyfin >/dev/null
+    trap 'if (( was_running )); then compose start jellyfin >/dev/null; fi' EXIT
+    archive_paths=(data/jellyfin); [[ -f .env ]] && archive_paths+=(.env)
+    tar -czf "$ROOT/backups/cinematic-$stamp.tar.gz" -C "$ROOT" "${archive_paths[@]}"
+    echo "Backup created: backups/cinematic-$stamp.tar.gz (media excluded)." ;;
+  update)
+    echo 'Automated server updates are not enabled yet. Jellyfin major upgrades may migrate databases irreversibly.' >&2
+    echo 'Back up first with ./cinematic backup, then follow the official Jellyfin upgrade guide for the chosen version.' >&2
+    exit 2 ;;
+  uninstall)
+    need_docker
+    echo 'This removes Cinematic containers and network. Media, config, and backups remain on disk.'
+    read -r -p 'Type REMOVE CONTAINERS to continue: ' answer
+    [[ "$answer" == 'REMOVE CONTAINERS' ]] || { echo 'Cancelled.'; exit 1; }
+    compose down ;;
+  help|*)
+    cat <<'EOF'
+Cinematic management
+  start | stop | restart | status | logs [gateway|jellyfin]
+  doctor | scan | network | backup | update | uninstall
+
+Backup archives exclude media. Restore is intentionally manual in this release;
+keep a second copy of backups outside the server.
+EOF
+    [[ "$cmd" == help ]] || exit 2 ;;
+esac

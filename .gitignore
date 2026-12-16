@@ -1,0 +1,9 @@
+node_modules/
+dist/
+data/
+Media/
+.env
+*.log
+__pycache__/
+*.pyc
+backups/

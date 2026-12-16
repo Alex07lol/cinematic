@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Complete Jellyfin's first-run wizard and add the standard media folders."""
+from __future__ import annotations
+
+import getpass
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+class Jellyfin:
+    def __init__(self, base: str):
+        self.base = base.rstrip("/")
+        self.token = ""
+
+    def request(self, method: str, path: str, payload=None):
+        data = None if payload is None else json.dumps(payload).encode()
+        headers = {"Accept": "application/json"}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        if self.token:
+            headers["X-Emby-Token"] = self.token
+        request = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=8) as response:
+                body = response.read()
+                return response.status, json.loads(body) if body else None
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", "replace")[:240]
+            return error.code, detail
+
+
+def main() -> int:
+    base = sys.argv[1].rstrip("/")
+    jf = Jellyfin(base)
+    for _ in range(45):
+        try:
+            status, _ = jf.request("GET", "/health")
+            if status == 200:
+                break
+        except (OSError, urllib.error.URLError):
+            pass
+        time.sleep(2)
+    else:
+        print("Jellyfin did not become ready; finish setup later at /admin.", file=sys.stderr)
+        return 1
+
+    status, _ = jf.request("GET", "/Startup/Configuration")
+    if status != 200:
+        print("Jellyfin already has a completed or partially completed setup. No account or library settings were changed.")
+        app_base = base[:-len('/jellyfin')] if base.endswith('/jellyfin') else base
+        print(f"Open {app_base}/admin to review it, or sign in at {app_base}.")
+        return 0
+
+    print("Jellyfin first-run setup")
+    username = input("Primary account username: ").strip()
+    while not username:
+        username = input("Enter a username: ").strip()
+    while True:
+        password = getpass.getpass("Primary account password: ")
+        if len(password) < 8:
+            print("Use at least 8 characters.")
+            continue
+        if password != getpass.getpass("Confirm password: "):
+            print("Passwords did not match.")
+            continue
+        break
+
+    calls = [
+        ("/Startup/Configuration", {"ServerName": "Cinematic", "UICulture": "en-US", "MetadataCountryCode": "US", "PreferredMetadataLanguage": "en"}),
+        ("/Startup/User", {"Name": username, "Password": password}),
+        ("/Startup/RemoteAccess", {"EnableRemoteAccess": True}),
+    ]
+    for path, payload in calls:
+        code, detail = jf.request("POST", path, payload)
+        if not 200 <= code < 300:
+            print(f"Jellyfin setup stopped at {path} (HTTP {code}). Finish the remaining wizard steps at {base}/admin.", file=sys.stderr)
+            if detail:
+                print(str(detail)[:240], file=sys.stderr)
+            return 1
+    code, detail = jf.request("POST", "/Startup/Complete")
+    if not 200 <= code < 300:
+        print(f"Could not complete the Jellyfin wizard (HTTP {code}). Continue at {base}/admin.", file=sys.stderr)
+        return 1
+
+    code, auth = jf.request("POST", "/Users/AuthenticateByName", {"Username": username, "Pw": password})
+    password = ""
+    if code != 200 or not isinstance(auth, dict) or not auth.get("AccessToken"):
+        print("Jellyfin setup completed, but automatic library creation could not authenticate. Add libraries at /admin.", file=sys.stderr)
+        return 0
+    jf.token = auth["AccessToken"]
+
+    code, folders = jf.request("GET", "/Library/VirtualFolders")
+    existing = {folder.get("Name", "").casefold() for folder in folders} if code == 200 and isinstance(folders, list) else set()
+    media_root = os.environ.get("CINEMATIC_MEDIA_ROOT", "/media")
+    libraries = [
+        ("Movies", "movies", os.path.join(media_root, "Movies")),
+        ("TV Shows", "tvshows", os.path.join(media_root, "TV Shows")),
+        ("Documentaries", "movies", os.path.join(media_root, "Documentaries")),
+        ("Anime", "mixed", os.path.join(media_root, "Anime")),
+        ("Home Videos", "homevideos", os.path.join(media_root, "Home Videos")),
+        ("Incoming", "mixed", os.path.join(media_root, "Incoming")),
+    ]
+    for name, kind, media_path in libraries:
+        if name.casefold() in existing:
+            continue
+        query = urllib.parse.urlencode({"name": name, "collectionType": kind, "paths": media_path, "refreshLibrary": "false"})
+        code, detail = jf.request("POST", "/Library/VirtualFolders?" + query, {"Name": name, "CollectionType": kind, "RefreshLibrary": False})
+        if not 200 <= code < 300:
+            print(f"Could not add the {name} library (HTTP {code}); add /media path {media_path} in Jellyfin Dashboard > Libraries.", file=sys.stderr)
+            if detail:
+                print(str(detail)[:240], file=sys.stderr)
+    jf.request("POST", "/Library/Refresh")
+    print("Jellyfin setup complete. The admin password is not stored by Cinematic.")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (KeyboardInterrupt, EOFError):
+        print("\nSetup interrupted. Continue in the Jellyfin wizard at /admin.", file=sys.stderr)
+        raise SystemExit(130)
