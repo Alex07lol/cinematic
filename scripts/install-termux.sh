@@ -306,7 +306,9 @@ ensure_proot_container() {
     printf 'alias=%s\nprivate=%s\nstate=ready\ncreated=%s\n' "$ALIAS" "$PRIVATE" "$(date -u +%FT%TZ)" > "$proot_marker.tmp"
     chmod 600 "$proot_marker.tmp"; mv "$proot_marker.tmp" "$proot_marker"
   fi
-  proot-distro login "$ALIAS" -- /bin/bash -lc 'mkdir -p /opt/cinematic /app/web /app/config /media; touch /opt/cinematic/cinematic-gateway /tmp/cinematic-loopback-jellyfin.py'
+  if [[ "$ARCH" == amd64 ]]; then
+    proot-distro login "$ALIAS" -- /bin/sh -c 'mkdir -p /opt/cinematic /app/web /app/config /media; touch /opt/cinematic/cinematic-gateway /tmp/cinematic-loopback-jellyfin.py'
+  fi
 }
 prepare_jellyfin() {
   local mode='' prior_mode='' prior_bind=127.0.0.1
@@ -348,9 +350,9 @@ prepare_jellyfin() {
   if [[ -z "$mode" ]]; then
     echo 'Selecting Debian PRoot Jellyfin fallback.'
     ensure_proot_container
+    echo 'Installing Jellyfin packages in Debian PRoot. The first apt setup can take several minutes; progress will appear below.'
     proot-distro login --bind "$MEDIA:/media" --bind "$PRIVATE/jellyfin/data:/var/lib/jellyfin" \
-      --bind "$PRIVATE/jellyfin/config:/etc/jellyfin" --bind "$PRIVATE/jellyfin/cache:/var/cache/jellyfin" \
-      --bind "$PRIVATE/bin/loopback-jellyfin.py:/tmp/cinematic-loopback-jellyfin.py" "$ALIAS" -- /bin/bash -lc '
+      --bind "$PRIVATE/jellyfin/config:/etc/jellyfin" --bind "$PRIVATE/jellyfin/cache:/var/cache/jellyfin" "$ALIAS" -- /bin/bash -c '
       set -euo pipefail
       export DEBIAN_FRONTEND=noninteractive
       apt-get update
@@ -368,10 +370,10 @@ prepare_jellyfin() {
       trap restore_policy EXIT
       apt-get install -y jellyfin
       restore_policy; trap - EXIT
-      python3 /tmp/cinematic-loopback-jellyfin.py /etc/jellyfin/network.xml
       command -v jellyfin
       command -v ffmpeg >/dev/null || test -x /usr/lib/jellyfin-ffmpeg/ffmpeg
     '
+    python "$PRIVATE/bin/loopback-jellyfin.py" "$PRIVATE/jellyfin/config/network.xml"
     mode=proot
   fi
   local gateway_mode=android
@@ -411,7 +413,7 @@ jellyfin_stage_valid() {
     native) command -v jellyfin >/dev/null 2>&1 && gateway_runtime_valid ;;
     proot) cinematic_proot_owned "$proot_marker" "${CINEMATIC_PROOT_ALIAS:-$ALIAS}" "$PRIVATE" && \
       proot-distro list -q 2>/dev/null | grep -Fxq "${CINEMATIC_PROOT_ALIAS:-$ALIAS}" && \
-      proot-distro login "${CINEMATIC_PROOT_ALIAS:-$ALIAS}" -- /bin/bash -lc 'command -v jellyfin >/dev/null 2>&1 && { command -v ffmpeg >/dev/null 2>&1 || test -x /usr/lib/jellyfin-ffmpeg/ffmpeg; }' ;;
+      proot-distro login "${CINEMATIC_PROOT_ALIAS:-$ALIAS}" -- /bin/bash -c 'command -v jellyfin >/dev/null 2>&1 && { command -v ffmpeg >/dev/null 2>&1 || test -x /usr/lib/jellyfin-ffmpeg/ffmpeg; }' ;;
     *) return 1 ;;
   esac
 }
