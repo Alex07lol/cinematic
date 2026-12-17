@@ -12,8 +12,9 @@ The app can also connect to an existing Jellyfin server by entering its base URL
 
 ## Implemented but not physically validated
 
-- Termux setup requests Android shared storage, verifies it is writable, creates the standard media folders, builds the static frontend and Android ARM64/x86_64 Go gateway, checks a native Jellyfin package by starting it and probing HTTP health, and installs Jellyfin in a dedicated Debian PRoot container when the native path is unavailable or unhealthy. Managed Jellyfin binds to loopback and disables discovery/UPnP; the gateway becomes LAN-accessible only after initial account setup completes.
-- Termux process supervision, wake lock, logs, status/doctor/network/scan/backup commands, and an optional Termux:Boot hook are included. Jellyfin config and user data stay in Termux private storage; media lives in shared storage. Android battery and memory policies can still terminate background services.
+- Termux setup requests Android shared storage, verifies it is readable and writable, creates the standard media folders, builds the static frontend and Android ARM64 gateway, and checks native Jellyfin by starting it and probing HTTP health. On x86_64, the Linux/amd64 gateway runs inside Debian PRoot because Go's Android/amd64 target requires CGO. Jellyfin uses a dedicated Debian PRoot container when a native package is unavailable or unhealthy. Managed Jellyfin binds to loopback and disables discovery/UPnP; the gateway becomes LAN-accessible only after initial account setup completes.
+- Termux uses TypeScript 6.0.3 with strict type checking, Node.js 24 LTS, and Go 1.24+. Installation is divided into state-stamped stages; `--resume`, `--repair`, `--rebuild-frontend`, `--rebuild-gateway`, and `--doctor` are available. A persistent log is written under `~/.local/share/cinematic/logs/install.log`. Builds are staged in Termux private storage when the checkout is on Android shared storage. If Rolldown's Android native binding cannot be loaded, the installer adds the matching locked-version WASI binding and builds with Rolldown's WASI mode. Lightning CSS is optional here; Vite uses PostCSS. On Android x86_64, Go builds the gateway for Linux/amd64 and runs it inside the owned Debian PRoot because Go's Android/amd64 target requires CGO.
+- Termux process supervision uses stale-PID checks, restart backoff, wake locks, log rotation, status/doctor/network/scan/backup commands, and an optional Termux:Boot hook. Jellyfin data, config, and cache bind from Termux private storage even in PRoot; media lives in shared storage. PRoot alias ownership is recorded before creation so interrupted setup can resume without taking over an unrelated distro. Android battery and memory policies can still terminate background services.
 - Termux uses the Android Tailscale app on unrooted phones. The installer does not create a system VPN from a daemon inside Termux or PRoot.
 
 ## Not implemented or not validated
@@ -27,13 +28,13 @@ The app can also connect to an existing Jellyfin server by entering its base URL
 - Complete episode progression/countdown, native audio-track selection, quality switching, PiP, playback diagnostics, chapter/intro/credit markers, and concurrent-session conflict handling.
 - Advanced filtering, multiple library browsing, recommendations, library artwork cache, full media detail metadata, and backup restoration/rollback automation.
 - Hardware acceleration discovery/configuration and playback testing against real codecs/devices.
-- Automated unit, integration, visual, and end-to-end test suites; screenshots and physical-device results.
+- Android physical-device integration and end-to-end playback tests, screenshots, battery/thermal results, and Termux repository installation tests.
 
 ## Jellyfin and dependency compatibility
 
 The frontend uses documented REST endpoints rather than generated SDK calls. Jellyfin's TypeScript SDK 0.13 supports server 10.11, while the 1.0 line targets server 12; REST usage avoids coupling this initial client to one generated API schema. The deployment uses the official `jellyfin/jellyfin:latest` container tag so new installs receive the currently published server. Review Jellyfin's upgrade guide and create a backup before major-version upgrades.
 
-The current dependency versions were checked against npm listings during implementation; `npm run build` passes, with a warning about the large main JavaScript chunk. Versions and the lockfile should be rechecked before release builds.
+TypeScript is pinned at 6.0.3 to avoid TypeScript 7's Android compiler binding requirement. `npm ci --include=optional` and the strict production build pass on Linux x86_64/Node 24. The installer tests Rolldown's actual loadability and has a verified WASI fallback; Lightning CSS is not enabled in the Vite config. The Go gateway passes tests and cross-compiles for Android ARM64 with CGO disabled. Neither check substitutes for running those binaries on physical Android hardware. The frontend build reports a large main JavaScript chunk.
 
 ## Network and security notes
 

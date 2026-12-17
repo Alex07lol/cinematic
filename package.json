@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "tsc --noEmit -p tsconfig.app.json && vite build",
-    "preview": "vite preview --host 0.0.0.0"
+    "preview": "vite preview --host 0.0.0.0",
+    "test:termux": "bash tests/termux/test-termux-lib.sh"
   },
   "dependencies": {
     "@vitejs/plugin-react": "6.3.1",
@@ -19,6 +20,6 @@
   "devDependencies": {
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
-    "typescript": "7.0.2"
+    "typescript": "6.0.3"
   }
 }

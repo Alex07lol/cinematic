@@ -1,6 +1,7 @@
 #!/data/data/com.termux/files/usr/bin/bash
 set -Eeuo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT/scripts/termux-lib.sh"
 CONFIG="$HOME/.config/cinematic/server.env"
 [[ -r "$CONFIG" ]] && source "$CONFIG"
 PRIVATE="${CINEMATIC_PRIVATE:-$HOME/.local/share/cinematic}"
@@ -8,20 +9,31 @@ MODE="${CINEMATIC_MODE:-native}"
 MEDIA="${CINEMATIC_MEDIA:-$HOME/storage/shared/Cinematic}"
 JF_URL="${CINEMATIC_JELLYFIN_URL:-http://127.0.0.1:8096}"
 PORT="${CINEMATIC_PORT:-8080}"
-BIND="${CINEMATIC_BIND:-0.0.0.0}"
+BIND="${CINEMATIC_BIND:-127.0.0.1}"
+PROOT_ALIAS="${CINEMATIC_PROOT_ALIAS:-cinematic}"
+GATEWAY_MODE="${CINEMATIC_GATEWAY_MODE:-android}"
+PROOT_MARKER="$PRIVATE/state/proot-owner"
 RUN="$PRIVATE/run"; LOG="$PRIVATE/logs"
-mkdir -p "$RUN" "$LOG" "$PRIVATE/config"
-chmod 700 "$PRIVATE/config"
-
-pid_matches() {
-  local pid="$1" expected="$2" actual
-  [[ "$pid" =~ ^[0-9]+$ && -r "/proc/$pid/cmdline" ]] || return 1
-  actual="$(tr '\0' ' ' < "/proc/$pid/cmdline")"
-  [[ "$actual" == *"$expected"* ]]
-}
+mkdir -p "$RUN" "$LOG" "$PRIVATE/config" "$PRIVATE/state"
+chmod 700 "$PRIVATE/config" "$PRIVATE/state"
+pid_matches() { cinematic_pid_matches "$@"; }
 
 port_available() {
-  ! ss -H -ltn "sport = :$1" 2>/dev/null | grep -q .
+  if command -v ss >/dev/null 2>&1; then
+    local listeners status
+    listeners="$(ss -H -ltn "sport = :$1" 2>/dev/null)"; status=$?
+    if (( status == 0 )); then [[ -z "$listeners" ]]; return; fi
+  fi
+  local port_hex procfile
+  port_hex="$(printf '%04X' "$1")"
+  for procfile in /proc/net/tcp /proc/net/tcp6; do
+    if [[ -r "$procfile" ]] && awk -v port="$port_hex" 'NR>1 {n=split($2,a,":"); if(n==2 && toupper(a[2])==port) found=1} END {exit !found}' "$procfile"; then
+      return 1
+    fi
+  done
+  local code
+  code="$(curl -sS --max-time 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$1/" 2>/dev/null || true)"
+  [[ -z "$code" || "$code" == 000 ]]
 }
 
 native_server() {
@@ -33,8 +45,22 @@ native_server() {
 }
 
 proot_server() {
-  exec proot-distro login --bind "$MEDIA:/media" cinematic -- jellyfin \
+  cinematic_proot_owned "$PROOT_MARKER" "$PROOT_ALIAS" "$PRIVATE" || { echo 'Refusing to start an unowned PRoot distribution.' >&2; return 3; }
+  exec proot-distro login --bind "$MEDIA:/media" --bind "$PRIVATE/jellyfin/data:/var/lib/jellyfin" \
+    --bind "$PRIVATE/jellyfin/config:/etc/jellyfin" --bind "$PRIVATE/jellyfin/cache:/var/cache/jellyfin" "$PROOT_ALIAS" -- jellyfin \
     --datadir /var/lib/jellyfin --configdir /etc/jellyfin --cachedir /var/cache/jellyfin
+}
+
+gateway_server() {
+  if [[ "$GATEWAY_MODE" == proot ]]; then
+    cinematic_proot_owned "$PROOT_MARKER" "$PROOT_ALIAS" "$PRIVATE" || { echo 'Refusing to run gateway inside an unowned PRoot distribution.' >&2; return 3; }
+    exec proot-distro login --bind "$ROOT/dist:/app/web" --bind "$PRIVATE/config:/app/config" \
+      --bind "$MEDIA:/media" --bind "$PRIVATE/bin/cinematic-gateway:/opt/cinematic/cinematic-gateway" "$PROOT_ALIAS" -- \
+      env "LISTEN_ADDR=$BIND:$PORT" STATIC_DIR=/app/web "JELLYFIN_URL=$JF_URL" MEDIA_DIR=/media \
+      CINEMATIC_CONFIG_DIR=/app/config /opt/cinematic/cinematic-gateway
+  fi
+  exec env "LISTEN_ADDR=$BIND:$PORT" "STATIC_DIR=$ROOT/dist" "JELLYFIN_URL=$JF_URL" \
+    "MEDIA_DIR=$MEDIA" "CINEMATIC_CONFIG_DIR=$PRIVATE/config" "$PRIVATE/bin/cinematic-gateway"
 }
 
 probe_native() {
@@ -56,13 +82,13 @@ probe_native() {
 if [[ "${1:-}" == _probe-native ]]; then probe_native; exit $?; fi
 
 supervise() {
-  local server_pid='' gateway_pid=''
+  local server_pid='' gateway_pid='' server_retry=1 gateway_retry=1 server_started=0 gateway_started=0
   stop_children() {
     [[ -n "$server_pid" ]] && kill "$server_pid" 2>/dev/null || true
     [[ -n "$gateway_pid" ]] && kill "$gateway_pid" 2>/dev/null || true
     [[ -n "$server_pid" ]] && wait "$server_pid" 2>/dev/null || true
     [[ -n "$gateway_pid" ]] && wait "$gateway_pid" 2>/dev/null || true
-    if [[ "$MODE" == proot ]] && command -v proot-distro >/dev/null 2>&1; then proot-distro kill cinematic >/dev/null 2>&1 || true; fi
+    if [[ "$MODE" == proot || "$GATEWAY_MODE" == proot ]] && command -v proot-distro >/dev/null 2>&1 && cinematic_proot_owned "$PROOT_MARKER" "$PROOT_ALIAS" "$PRIVATE"; then proot-distro kill "$PROOT_ALIAS" >/dev/null 2>&1 || true; fi
     command -v termux-wake-unlock >/dev/null 2>&1 && termux-wake-unlock || true
     rm -f "$RUN/supervisor.pid" "$RUN/jellyfin.pid" "$RUN/gateway.pid"
   }
@@ -77,14 +103,21 @@ supervise() {
     fi
   done
   while :; do
-    if [[ "$MODE" != external ]] && { [[ -z "$server_pid" ]] || ! kill -0 "$server_pid" 2>/dev/null; }; then
-      if [[ "$MODE" == native ]]; then native_server >>"$LOG/jellyfin.log" 2>&1 & else proot_server >>"$LOG/jellyfin.log" 2>&1 & fi
-      server_pid=$!; echo "$server_pid" > "$RUN/jellyfin.pid"
+    if [[ "$MODE" != external ]] && [[ -n "$server_pid" ]] && ! kill -0 "$server_pid" 2>/dev/null; then
+      (( SECONDS - server_started > 30 )) && server_retry=1
+      server_pid=''; sleep "$server_retry"; (( server_retry < 60 )) && server_retry=$((server_retry * 2));
     fi
-    if [[ -z "$gateway_pid" ]] || ! kill -0 "$gateway_pid" 2>/dev/null; then
-      LISTEN_ADDR="$BIND:$PORT" STATIC_DIR="$ROOT/dist" JELLYFIN_URL="$JF_URL" MEDIA_DIR="$MEDIA" CINEMATIC_CONFIG_DIR="$PRIVATE/config" \
-        "$PRIVATE/bin/cinematic-gateway" >>"$LOG/gateway.log" 2>&1 &
-      gateway_pid=$!; echo "$gateway_pid" > "$RUN/gateway.pid"
+    if [[ -z "$server_pid" && "$MODE" != external ]]; then
+      if [[ "$MODE" == native ]]; then native_server >>"$LOG/jellyfin.log" 2>&1 & else proot_server >>"$LOG/jellyfin.log" 2>&1 & fi
+      server_pid=$!; server_started=$SECONDS; echo "$server_pid" > "$RUN/jellyfin.pid"
+    fi
+    if [[ -n "$gateway_pid" ]] && ! kill -0 "$gateway_pid" 2>/dev/null; then
+      (( SECONDS - gateway_started > 30 )) && gateway_retry=1
+      gateway_pid=''; sleep "$gateway_retry"; (( gateway_retry < 60 )) && gateway_retry=$((gateway_retry * 2));
+    fi
+    if [[ -z "$gateway_pid" ]]; then
+      gateway_server >>"$LOG/gateway.log" 2>&1 &
+      gateway_pid=$!; gateway_started=$SECONDS; echo "$gateway_pid" > "$RUN/gateway.pid"
     fi
     sleep 5
   done
@@ -102,13 +135,19 @@ start_service() {
     sleep 0.25
   done
   [[ -f "$RUN/supervisor.pid" ]] && pid_matches "$(cat "$RUN/supervisor.pid")" 'termux-manager.sh _supervise' || { echo "Supervisor failed to start; inspect $LOG." >&2; return 1; }
-  echo 'Cinematic supervisor started.'
+  local healthy=0
+  for _ in {1..30}; do
+    if curl -fsS --max-time 2 "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; then healthy=1; break; fi
+    sleep 1
+  done
+  if (( ! healthy )); then echo "Gateway did not become healthy; inspect $LOG/gateway.log and $LOG/jellyfin.log." >&2; return 1; fi
+  echo 'Cinematic supervisor and gateway are healthy.'
 }
 
 stop_service() {
   if [[ ! -f "$RUN/supervisor.pid" ]] || ! pid_matches "$(cat "$RUN/supervisor.pid")" 'termux-manager.sh _supervise'; then
     rm -f "$RUN/supervisor.pid" "$RUN/jellyfin.pid" "$RUN/gateway.pid"
-    if [[ "$MODE" == proot ]] && command -v proot-distro >/dev/null 2>&1; then proot-distro kill cinematic >/dev/null 2>&1 || true; fi
+    if [[ "$MODE" == proot || "$GATEWAY_MODE" == proot ]] && command -v proot-distro >/dev/null 2>&1 && cinematic_proot_owned "$PROOT_MARKER" "$PROOT_ALIAS" "$PRIVATE"; then proot-distro kill "$PROOT_ALIAS" >/dev/null 2>&1 || true; fi
     echo 'Cinematic is stopped.'; return 0
   fi
   local pid; pid="$(cat "$RUN/supervisor.pid")"
@@ -125,7 +164,7 @@ case "${1:-help}" in
   stop) stop_service ;;
   restart) stop_service; start_service ;;
   status)
-    if [[ -f "$RUN/supervisor.pid" ]] && pid_matches "$(cat "$RUN/supervisor.pid")" 'termux-manager.sh _supervise'; then
+      if [[ -f "$RUN/supervisor.pid" ]] && pid_matches "$(cat "$RUN/supervisor.pid")" 'termux-manager.sh _supervise'; then
       echo "Supervisor: running (pid $(cat "$RUN/supervisor.pid")); mode: $MODE"
     else echo 'Supervisor: stopped'; fi
     for service in jellyfin gateway; do
@@ -135,12 +174,18 @@ case "${1:-help}" in
   logs)
     if [[ "${2:-}" == gateway ]]; then tail -n 200 -f "$LOG/gateway.log"; elif [[ "${2:-}" == jellyfin ]]; then tail -n 200 -f "$LOG/jellyfin.log"; else tail -n 100 "$LOG/gateway.log" "$LOG/jellyfin.log" 2>/dev/null || true; fi ;;
   doctor)
-    printf 'Platform: '; uname -sm
-    printf 'Termux prefix: %s\nProject: %s\nJellyfin mode: %s\n' "$PREFIX" "$ROOT" "$MODE"
+    printf 'Platform: Android / '; cinematic_arch "$(uname -m)" || uname -m
+    printf 'Termux prefix: %s\nProject: %s\nJellyfin mode: %s\nGateway mode: %s\n' "${PREFIX:-unknown}" "$ROOT" "$MODE" "$GATEWAY_MODE"
+    printf 'Node.js: '; node --version 2>/dev/null || echo missing
+    printf 'npm: '; npm --version 2>/dev/null || echo missing
+    printf 'Go: '; go version 2>/dev/null || echo missing
     df -h "$HOME" "$MEDIA" 2>/dev/null || df -h "$HOME"
     if [[ -r /proc/meminfo ]]; then awk '/MemAvailable:/ {printf "Available RAM: %.0f MiB\n", $2/1024}' /proc/meminfo; fi
     command -v jellyfin >/dev/null 2>&1 && echo 'Native Jellyfin binary: found' || echo 'Native Jellyfin binary: not installed (PRoot may be active)'
     command -v ffmpeg >/dev/null 2>&1 && ffmpeg -version | head -n 1 || echo 'Host FFmpeg: not found'
+    if [[ "$MODE" == proot ]]; then
+      if cinematic_proot_owned "$PROOT_MARKER" "$PROOT_ALIAS" "$PRIVATE"; then echo "PRoot ownership: verified ($PROOT_ALIAS)"; else echo 'PRoot ownership: missing or mismatched; manager will not terminate that distribution.'; fi
+    fi
     curl -fsS --max-time 2 http://127.0.0.1:8096/health >/dev/null && echo 'Jellyfin HTTP health: healthy' || echo 'Jellyfin HTTP health: failed (check cinematic logs jellyfin)'
     curl -fsS --max-time 2 "http://127.0.0.1:$PORT/healthz" >/dev/null && echo 'Gateway health: healthy' || echo 'Gateway health: failed (check cinematic logs gateway)'
     echo 'Hardware transcoding is not assumed on Android; Direct Play is recommended.'
@@ -150,24 +195,24 @@ case "${1:-help}" in
     echo 'Local IPv4 addresses:'
     ip -4 -o addr show scope global 2>/dev/null | awk '{print "  " $2 " " $4}' || true
     if [[ -n "${CINEMATIC_TAILSCALE_IP:-}" ]]; then
-      echo "Tailscale: $CINEMATIC_TAILSCALE_IP"
-      echo "Cinematic: http://${CINEMATIC_TAILSCALE_IP}:$PORT"
+      if [[ "$BIND" == 0.0.0.0 ]] && curl -fsS --max-time 3 "http://${CINEMATIC_TAILSCALE_IP}:$PORT/healthz" >/dev/null 2>&1; then
+        echo "Tailscale: $CINEMATIC_TAILSCALE_IP (reachable)"
+        echo "Cinematic: http://${CINEMATIC_TAILSCALE_IP}:$PORT"
+      else
+        echo "Tailscale address saved: $CINEMATIC_TAILSCALE_IP; gateway is not currently reachable at that address."
+      fi
     elif command -v tailscale >/dev/null 2>&1 && tailscale ip -4 >/dev/null 2>&1; then
-      echo "Tailscale: $(tailscale ip -4 | head -n 1)"
+      detected_tail_ip="$(tailscale ip -4 | head -n 1)"
+      if [[ "$BIND" == 0.0.0.0 ]] && curl -fsS --max-time 3 "http://${detected_tail_ip}:$PORT/healthz" >/dev/null 2>&1; then
+        echo "Tailscale: $detected_tail_ip (reachable)"
+        echo "Cinematic: http://${detected_tail_ip}:$PORT"
+      else echo 'Tailscale is connected, but Cinematic is not reachable through it currently.'; fi
     else
       echo 'Tailscale on unrooted Android is provided by the official Android app, not by a daemon in Termux/PRoot.'
       echo 'Install: https://tailscale.com/download/android'
       if [[ -t 0 ]]; then
         read -r -p 'Phone Tailscale IPv4 (Enter to skip): ' manual_tail_ip
-        if [[ -n "$manual_tail_ip" ]] && python - "$manual_tail_ip" <<'PY'
-import ipaddress, sys
-try:
-    address = ipaddress.ip_address(sys.argv[1])
-    raise SystemExit(0 if address.version == 4 and address in ipaddress.ip_network("100.64.0.0/10") else 1)
-except ValueError:
-    raise SystemExit(1)
-PY
-        then
+        if [[ -n "$manual_tail_ip" ]] && cinematic_valid_tailscale_ip "$manual_tail_ip"; then
           python - "$CONFIG" "$manual_tail_ip" <<'PY'
 from pathlib import Path
 import sys
@@ -208,8 +253,9 @@ PY
     restart_after_backup() { if (( was_running )); then start_service >/dev/null; fi; }
     trap restart_after_backup EXIT
     if [[ "$MODE" == proot ]]; then
-      proot-distro backup cinematic --output "$backup_dir/cinematic-proot-$stamp.tar.gz"
-      tar -czf "$backup_dir/cinematic-termux-$stamp.tar.gz" -C "$CONFIG" server.env -C "$backup_dir" "cinematic-proot-$stamp.tar.gz"
+      proot-distro backup "$PROOT_ALIAS" --output "$backup_dir/cinematic-proot-$stamp.tar.gz"
+      tar -czf "$backup_dir/cinematic-termux-$stamp.tar.gz" \
+        -C "$CONFIG" server.env -C "$PRIVATE" jellyfin -C "$backup_dir" "cinematic-proot-$stamp.tar.gz"
       rm -f "$backup_dir/cinematic-proot-$stamp.tar.gz"
     else
       tar -czf "$backup_dir/cinematic-termux-$stamp.tar.gz" \
