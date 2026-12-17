@@ -58,3 +58,12 @@ cinematic_stage_mark_complete() {
   printf '%s\n' "$key" > "$marker.tmp"
   mv -f "$marker.tmp" "$marker"
 }
+
+cinematic_path_is_within() {
+  local target="$1" root="$2" target_real root_real
+  [[ -n "$target" && -n "$root" && -d "$target" && -d "$root" ]] || return 1
+  case "$target/" in "$root/"*) return 0 ;; esac
+  target_real="$(cd -- "$target" 2>/dev/null && pwd -P)" || return 1
+  root_real="$(cd -- "$root" 2>/dev/null && pwd -P)" || return 1
+  [[ "$target_real/" == "$root_real/"* ]]
+}

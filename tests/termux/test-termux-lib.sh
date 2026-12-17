@@ -34,6 +34,12 @@ assert cinematic_stage_is_current "$tmp/stages/frontend" source-hash-1
 if cinematic_stage_is_current "$tmp/stages/frontend" source-hash-2; then echo 'FAIL: changed stage input did not invalidate marker' >&2; exit 1; fi
 [[ ! -e "$tmp/stages/frontend.tmp" ]] || { echo 'FAIL: stage marker temporary file remains' >&2; exit 1; }
 
+mkdir -p "$tmp/shared/Download/cinematic" "$tmp/private/project"
+ln -s "$tmp/shared" "$tmp/shared-alias"
+assert cinematic_path_is_within "$tmp/shared/Download/cinematic" "$tmp/shared"
+assert cinematic_path_is_within "$tmp/shared/Download/cinematic" "$tmp/shared-alias"
+if cinematic_path_is_within "$tmp/private/project" "$tmp/shared"; then echo 'FAIL: private checkout misclassified as shared storage' >&2; exit 1; fi
+
 # Exercise the real dispatch and doctor parser in an isolated faux-Termux HOME.
 TERMUX_VERSION=test PREFIX=/data/data/com.termux/files/usr HOME="$tmp/home" \
   bash "$ROOT/install.sh" --doctor > "$tmp/doctor.out"

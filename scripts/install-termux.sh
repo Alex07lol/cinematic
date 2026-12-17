@@ -112,11 +112,14 @@ if [[ -z "${TERMUX_VERSION:-}" && "${PREFIX:-}" != *com.termux* ]]; then
 fi
 if ((DOCTOR)); then platform_report; exit 0; fi
 
-# Compilers must never run from Android shared storage. Resolve both usual
-# shared-storage spellings because Android exposes the same tree via symlinks.
-ORIGINAL_ROOT_REAL="$(realpath "$ORIGINAL_ROOT" 2>/dev/null || printf '%s' "$ORIGINAL_ROOT")"
-SHARED_ROOT_REAL="$(realpath "$HOME/storage/shared" 2>/dev/null || printf '%s' "$HOME/storage/shared")"
-if [[ "$ORIGINAL_ROOT/" == "$HOME/storage/shared/"* || "$ORIGINAL_ROOT_REAL/" == "$SHARED_ROOT_REAL/"* ]]; then
+# Android shared storage is exposed through several aliases. Detect common paths
+# plus EXTERNAL_STORAGE before npm/Go can write node_modules or binaries there.
+shared_roots=("$HOME/storage/shared" "${EXTERNAL_STORAGE:-}" /storage/emulated/0 /storage/self/primary /sdcard /mnt/runtime/default/emulated/0)
+on_shared_storage=0
+for shared_root in "${shared_roots[@]}"; do
+  if cinematic_path_is_within "$ORIGINAL_ROOT" "$shared_root"; then on_shared_storage=1; break; fi
+done
+if ((on_shared_storage)); then
   PRIVATE_ROOT="$PRIVATE/source"
   mkdir -p "$PRIVATE_ROOT"
   tar -C "$ORIGINAL_ROOT" --exclude='./.git' --exclude='./node_modules' --exclude='./dist' \
