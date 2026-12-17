@@ -74,6 +74,17 @@ def startup_configuration(jf: Jellyfin, attempts: int = 45, delay: float = 2.0):
     return status, detail
 
 
+def wait_startup(jf: Jellyfin, attempts: int = 45, delay: float = 2.0):
+    # Jellyfin 12 lazily initializes first-user startup state through this
+    # endpoint. Read it before deciding that a missing Configuration route
+    # means the wizard has already completed.
+    try:
+        jf.request("GET", "/Startup/User")
+    except (OSError, urllib.error.URLError):
+        pass
+    return startup_configuration(jf, attempts=attempts, delay=delay)
+
+
 def main() -> int:
     base = sys.argv[1].rstrip("/")
     jf = Jellyfin(base)
@@ -92,7 +103,7 @@ def main() -> int:
     # Jellyfin may report HTTP 503 for the startup API for a short time after
     # /health first becomes healthy (for example while initializing SQLite).
     # Retry that transient state instead of treating it as a completed setup.
-    status, _ = startup_configuration(jf)
+    status, _ = wait_startup(jf)
     if status != 200:
         print("Jellyfin already has a completed or partially completed setup. No account or library settings were changed.")
         app_base = base[:-len('/jellyfin')] if base.endswith('/jellyfin') else base

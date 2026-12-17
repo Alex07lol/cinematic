@@ -65,8 +65,10 @@ try:
     class StartupSequence:
         def __init__(self, responses):
             self.responses = iter(responses)
+            self.paths = []
 
-        def request(self, *_args):
+        def request(self, _method, path):
+            self.paths.append(path)
             return next(self.responses)
 
     assert module.startup_configuration(
@@ -76,6 +78,13 @@ try:
     assert module.startup_configuration(
         StartupSequence([(404, "Not Found")] * 5), delay=0
     ) == (404, "Not Found")
+    startup = StartupSequence([
+        (200, {"Name": "device"}),
+        (404, "Not Found"),
+        (200, {"ServerName": "Cinematic"}),
+    ])
+    assert module.wait_startup(startup, delay=0) == (200, {"ServerName": "Cinematic"})
+    assert startup.paths == ["/Startup/User", "/Startup/Configuration", "/Startup/Configuration"]
 finally:
     server.shutdown()
     server.server_close()
