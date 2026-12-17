@@ -48,6 +48,32 @@ class Jellyfin:
             return error.code, detail
 
 
+def startup_configuration(jf: Jellyfin, attempts: int = 45, delay: float = 2.0):
+    """Wait through transient startup 503/404s without masking real setup state."""
+    status = 503
+    detail = None
+    not_found_count = 0
+    for _ in range(attempts):
+        try:
+            status, detail = jf.request("GET", "/Startup/Configuration")
+        except (OSError, urllib.error.URLError):
+            status = 503
+        if status == 404:
+            # A freshly starting Jellyfin can briefly return 404 before its
+            # Startup API is registered. A configured server keeps returning
+            # 404, so a few consecutive responses are enough to classify it.
+            not_found_count += 1
+            if not_found_count >= 5:
+                break
+            time.sleep(delay)
+            continue
+        not_found_count = 0
+        if status != 503:
+            break
+        time.sleep(delay)
+    return status, detail
+
+
 def main() -> int:
     base = sys.argv[1].rstrip("/")
     jf = Jellyfin(base)
@@ -66,12 +92,7 @@ def main() -> int:
     # Jellyfin may report HTTP 503 for the startup API for a short time after
     # /health first becomes healthy (for example while initializing SQLite).
     # Retry that transient state instead of treating it as a completed setup.
-    status = 503
-    for _ in range(45):
-        status, _ = jf.request("GET", "/Startup/Configuration")
-        if status != 503:
-            break
-        time.sleep(2)
+    status, _ = startup_configuration(jf)
     if status != 200:
         print("Jellyfin already has a completed or partially completed setup. No account or library settings were changed.")
         app_base = base[:-len('/jellyfin')] if base.endswith('/jellyfin') else base

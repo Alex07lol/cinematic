@@ -21,6 +21,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/health":
             body = b"Healthy"
             content_type = "text/plain"
+        elif self.path == "/missing":
+            body = b"Not Found"
+            content_type = "text/plain"
+            self.send_response(404)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         elif self.path == "/unavailable":
             body = b"temporarily unavailable"
             content_type = "text/plain"
@@ -51,6 +60,22 @@ try:
     assert client.request("GET", "/health") == (200, "Healthy")
     assert client.request("GET", "/startup") == (200, {"ServerName": "Cinematic"})
     assert client.request("GET", "/unavailable") == (503, "temporarily unavailable")
+    assert client.request("GET", "/missing") == (404, "Not Found")
+
+    class StartupSequence:
+        def __init__(self, responses):
+            self.responses = iter(responses)
+
+        def request(self, *_args):
+            return next(self.responses)
+
+    assert module.startup_configuration(
+        StartupSequence([(404, "Not Found"), (404, "Not Found"), (200, {"ServerName": "Cinematic"})]),
+        delay=0,
+    ) == (200, {"ServerName": "Cinematic"})
+    assert module.startup_configuration(
+        StartupSequence([(404, "Not Found")] * 5), delay=0
+    ) == (404, "Not Found")
 finally:
     server.shutdown()
     server.server_close()
