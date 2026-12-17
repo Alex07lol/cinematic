@@ -10,7 +10,14 @@ The host port binds to a detected RFC1918 LAN IPv4 address; if none is found, it
 
 The app can also connect to an existing Jellyfin server by entering its base URL at sign-in. For a remote server, the browser must be able to reach it and the server must allow the relevant origin; same-origin use through this gateway is the simplest setup.
 
-## Implemented but not physically validated
+## Android Termux validation
+
+- Physically exercised on an Android ARM64 Xiaomi M2101K6I (`sweet`) with Termux and Node.js 24. The checkout was under `/storage/emulated/0/Download/cinematic`; the private-storage build copy and resumed installer stages completed without writing `node_modules` to shared storage.
+- The Termux native Jellyfin package installed, but its first startup failed because Jellyfin's apphost did not discover the .NET runtime under Termux's `lib/dotnet`. The service launcher now sets `DOTNET_ROOT` and the architecture-specific variable. A native startup probe then passed and exited without falling back to PRoot.
+- On-device HTTP checks returned 200 for Jellyfin `/health`, the Cinematic `/healthz`, `/`, `/tv`, and proxied `/jellyfin/Startup/Configuration`. First-run account setup was reached and is waiting for the operator to enter a username and password. LAN access remains loopback-only until that step completes.
+- This validates the native startup and web-serving path only. No physical-device playback, media scan, upload, Tailscale connection, reboot persistence, battery, or thermal test was completed.
+
+## Implemented but not fully validated
 
 - Termux setup requests Android shared storage, verifies it is readable and writable, creates the standard media folders, builds the static frontend and Android ARM64 gateway, and checks native Jellyfin by starting it and probing HTTP health. On x86_64, the Linux/amd64 gateway runs inside Debian PRoot because Go's Android/amd64 target requires CGO. Jellyfin uses a dedicated Debian PRoot container when a native package is unavailable or unhealthy. Managed Jellyfin binds to loopback and disables discovery/UPnP; the gateway becomes LAN-accessible only after initial account setup completes.
 - Termux uses TypeScript 6.0.3 with strict type checking, Node.js 24 LTS, and Go 1.24+. Installation is divided into state-stamped stages; `--resume`, `--repair`, `--rebuild-frontend`, `--rebuild-gateway`, and `--doctor` are available. A persistent log is written under `~/.local/share/cinematic/logs/install.log`. Builds are staged in Termux private storage when the checkout is on Android shared storage. If Rolldown's Android native binding cannot be loaded, the installer adds the matching locked-version WASI binding and builds with Rolldown's WASI mode. Lightning CSS is optional here; Vite uses PostCSS. On Android x86_64, Go builds the gateway for Linux/amd64 and runs it inside the owned Debian PRoot because Go's Android/amd64 target requires CGO.
@@ -20,7 +27,7 @@ The app can also connect to an existing Jellyfin server by entering its base URL
 ## Not implemented or not validated
 
 - Native Linux Jellyfin packages and non-systemd daemon supervision. Docker packages are installed automatically on the supported Linux distributions listed above.
-- Native Termux and PRoot paths have not been run on a physical Android device. The installer can detect startup failure and choose the PRoot path, but package compatibility, Android storage behavior, battery use, thermal behavior, codec support, and playback remain unverified here.
+- The Debian PRoot fallback has not completed on a physical Android device. The first attempt stalled during Debian repository setup and was interrupted; native Jellyfin passed health afterward, so PRoot was not needed for this device.
 - Windows/WSL2 installer and Windows service integration.
 - Tailscale remote access requires a user to approve login and, depending on tailnet settings, enable Serve/HTTPS. The installer does not configure MagicDNS, QR codes, or TV networking beyond Tailscale Serve.
 - TV Quick Connect pairing. Remote navigation uses directional-key focus movement, but it has not been tested on physical TV browsers or remotes.
@@ -28,13 +35,13 @@ The app can also connect to an existing Jellyfin server by entering its base URL
 - Complete episode progression/countdown, native audio-track selection, quality switching, PiP, playback diagnostics, chapter/intro/credit markers, and concurrent-session conflict handling.
 - Advanced filtering, multiple library browsing, recommendations, library artwork cache, full media detail metadata, and backup restoration/rollback automation.
 - Hardware acceleration discovery/configuration and playback testing against real codecs/devices.
-- Android physical-device integration and end-to-end playback tests, screenshots, battery/thermal results, and Termux repository installation tests.
+- Android end-to-end playback tests, screenshots, battery/thermal results, Tailscale remote-access tests, and reboot persistence tests.
 
 ## Jellyfin and dependency compatibility
 
 The frontend uses documented REST endpoints rather than generated SDK calls. Jellyfin's TypeScript SDK 0.13 supports server 10.11, while the 1.0 line targets server 12; REST usage avoids coupling this initial client to one generated API schema. The deployment uses the official `jellyfin/jellyfin:latest` container tag so new installs receive the currently published server. Review Jellyfin's upgrade guide and create a backup before major-version upgrades.
 
-TypeScript is pinned at 6.0.3 to avoid TypeScript 7's Android compiler binding requirement. `npm ci --include=optional` and the strict production build pass on Linux x86_64/Node 24. The installer tests Rolldown's actual loadability and has a verified WASI fallback; Lightning CSS is not enabled in the Vite config. The Go gateway passes tests and cross-compiles for Android ARM64 with CGO disabled. Neither check substitutes for running those binaries on physical Android hardware. The frontend build reports a large main JavaScript chunk.
+TypeScript is pinned at 6.0.3 to avoid TypeScript 7's Android compiler binding requirement. `npm ci --include=optional` and the strict production build pass on Linux x86_64/Node 24. The installer tests Rolldown's actual loadability and has a verified WASI fallback; Lightning CSS is not enabled in the Vite config. The Go gateway passes tests and cross-compiles for Android ARM64 with CGO disabled. The ARM64 gateway and Jellyfin proxy were exercised on the physical Android device. The frontend build reports a large main JavaScript chunk.
 
 ## Network and security notes
 

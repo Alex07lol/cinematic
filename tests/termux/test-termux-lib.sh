@@ -50,5 +50,6 @@ if TERMUX_VERSION=test PREFIX=/data/data/com.termux/files/usr HOME="$tmp/home2" 
   echo 'FAIL: unknown installer option accepted' >&2; exit 1
 fi
 grep -q 'Unknown installer option' "$tmp/unknown.out"
+python3 "$ROOT/tests/termux/test_setup_jellyfin.py"
 
 echo 'Termux helper tests: passed'

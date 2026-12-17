@@ -27,6 +27,19 @@ bash install.sh
 
 The installer prompts for the primary Jellyfin username and password without echoing or saving the password, completes Jellyfin's first-run wizard through its startup API, and adds Movies, TV Shows, Documentaries, Anime, Home Videos, and Incoming libraries. Copy files to the matching folders under `Media/`; Jellyfin scans them and Cinematic reads their metadata. `Incoming/` accepts mixed movies and episodes for a simple drop folder; files are scanned in place and are not automatically moved into the other folders.
 
+### Android server with Termux
+
+Install Termux from its official F-Droid or GitHub release, then clone the repository into shared storage and run the installer:
+
+```bash
+termux-setup-storage
+git clone https://github.com/Alex07lol/cinematic.git
+cd cinematic
+bash install.sh
+```
+
+The installer builds in Termux private storage even when the checkout is under `Download/`. It prefers a healthy native Jellyfin package, sets the Termux .NET runtime path automatically, and uses Debian PRoot only when native Jellyfin is unavailable or fails its HTTP health check. On first setup, enter the administrator username and password at the Termux prompt. Android may stop background services unless battery restrictions are disabled; the installer cannot guarantee continuous operation.
+
 The gateway serves the app on port 8080 and proxies Jellyfin under `/jellyfin`; Jellyfin's own administration screen is at `/admin`. On first setup the host binds to a detected private LAN address, or loopback if no RFC1918 address is found. The installer can install and authenticate Tailscale, then configure Tailscale Serve for HTTPS access inside the tailnet. It never enables Funnel. Sign in through the official authentication URL when requested.
 
 Administrators can save an OpenRouter key from the account menu. The key is stored in the server's private `data/cinematic/openrouter.json` file with owner-only permissions. The local-network-only **Upload** button accepts movie files, streams them to temporary storage, samples a couple of frames with FFmpeg, and asks the selected OpenRouter vision model to identify the movie. The original video is not sent to OpenRouter. A configured image model can create an original poster after identification; image generation is optional and may incur separate OpenRouter charges. Cinematic places the movie under `Media/Movies/<title> (year)/` and reads its resolution from the video stream. Uploading a different resolution adds another edition; a second copy at the same resolution is rejected. The upload endpoint denies Tailscale IPv4/IPv6 clients and Tailscale Serve identity headers. Copying files into folders remains available as usual.

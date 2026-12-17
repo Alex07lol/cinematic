@@ -31,7 +31,18 @@ class Jellyfin:
         try:
             with urllib.request.urlopen(request, timeout=8) as response:
                 body = response.read()
-                return response.status, json.loads(body) if body else None
+                if not body:
+                    return response.status, None
+                text = body.decode("utf-8", "replace")
+                try:
+                    payload = json.loads(text)
+                except json.JSONDecodeError:
+                    # Jellyfin's /health endpoint deliberately returns plain
+                    # text ("Healthy"), while most setup APIs return JSON.
+                    # Keep raw response bodies so health checks don't turn a
+                    # successful HTTP 200 into an installer exception.
+                    payload = text
+                return response.status, payload
         except urllib.error.HTTPError as error:
             detail = error.read().decode("utf-8", "replace")[:240]
             return error.code, detail
@@ -52,7 +63,15 @@ def main() -> int:
         print("Jellyfin did not become ready; finish setup later at /admin.", file=sys.stderr)
         return 1
 
-    status, _ = jf.request("GET", "/Startup/Configuration")
+    # Jellyfin may report HTTP 503 for the startup API for a short time after
+    # /health first becomes healthy (for example while initializing SQLite).
+    # Retry that transient state instead of treating it as a completed setup.
+    status = 503
+    for _ in range(45):
+        status, _ = jf.request("GET", "/Startup/Configuration")
+        if status != 503:
+            break
+        time.sleep(2)
     if status != 200:
         print("Jellyfin already has a completed or partially completed setup. No account or library settings were changed.")
         app_base = base[:-len('/jellyfin')] if base.endswith('/jellyfin') else base

@@ -38,8 +38,21 @@ port_available() {
 
 native_server() {
   local ffmpeg=''
+  # Termux installs the .NET runtime under $PREFIX/lib/dotnet. Jellyfin's
+  # apphost otherwise searches the Linux default path ($PREFIX/share/dotnet)
+  # and fails with "You must install .NET" even when the runtime is installed.
+  if [[ -d "$PREFIX/lib/dotnet" ]]; then
+    export DOTNET_ROOT="$PREFIX/lib/dotnet"
+    case "$(uname -m)" in
+      aarch64|arm64) export DOTNET_ROOT_ARM64="$DOTNET_ROOT" ;;
+      x86_64|amd64) export DOTNET_ROOT_X64="$DOTNET_ROOT" ;;
+    esac
+  fi
   for candidate in "$PREFIX/opt/jellyfin/bin/ffmpeg" "$PREFIX/bin/ffmpeg" "$PREFIX/lib/jellyfin-ffmpeg/ffmpeg"; do [[ -x "$candidate" ]] && ffmpeg="$candidate" && break; done
-  local args=(--datadir "$PRIVATE/jellyfin/data" --configdir "$PRIVATE/jellyfin/config" --cachedir "$PRIVATE/jellyfin/cache")
+  local data_dir="${CINEMATIC_PROBE_DIR:-$PRIVATE/jellyfin}/data"
+  local config_dir="${CINEMATIC_PROBE_DIR:-$PRIVATE/jellyfin}/config"
+  local cache_dir="${CINEMATIC_PROBE_DIR:-$PRIVATE/jellyfin}/cache"
+  local args=(--datadir "$data_dir" --configdir "$config_dir" --cachedir "$cache_dir")
   [[ -n "$ffmpeg" ]] && args+=(--ffmpeg "$ffmpeg")
   exec jellyfin "${args[@]}"
 }
@@ -64,8 +77,10 @@ gateway_server() {
 }
 
 probe_native() {
-  mkdir -p "$PRIVATE/jellyfin/data" "$PRIVATE/jellyfin/config" "$PRIVATE/jellyfin/cache"
-  native_server >>"$LOG/jellyfin.log" 2>&1 &
+  local probe_dir
+  probe_dir="$(mktemp -d "$RUN/native-probe.XXXXXX")"
+  mkdir -p "$probe_dir/data" "$probe_dir/config" "$probe_dir/cache"
+  CINEMATIC_PROBE_DIR="$probe_dir" native_server >>"$LOG/jellyfin.log" 2>&1 &
   local pid=$! healthy=0
   for _ in {1..30}; do
     if curl -fsS --max-time 2 http://127.0.0.1:8096/health >/dev/null 2>&1; then healthy=1; break; fi
@@ -73,7 +88,15 @@ probe_native() {
     sleep 2
   done
   kill "$pid" 2>/dev/null || true
+  # Jellyfin may take a while to flush its database on shutdown. Keep the
+  # health probe bounded so a successful probe cannot strand the installer.
+  for _ in {1..10}; do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+  done
+  kill -9 "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
+  rm -rf "$probe_dir"
   if (( healthy )); then echo 'Native Jellyfin passed its HTTP health check.'; return 0; fi
   echo 'Native Jellyfin did not pass its HTTP health check; using PRoot if available.' >&2
   return 1
@@ -232,8 +255,19 @@ PY
     python "$ROOT/scripts/refresh-jellyfin.py" "$JF_URL" ;;
   setup)
     if [[ "$MODE" == external ]]; then echo 'The connected Jellyfin server owns its first-run setup; open its administration page.'; exit 2; fi
+    setup_ready=0
+    for _ in {1..45}; do
+      if curl -fsS --max-time 2 "$JF_URL/health" >/dev/null 2>&1; then setup_ready=1; break; fi
+      sleep 2
+    done
+    (( setup_ready )) || { echo 'Jellyfin is not ready for setup yet; the service is still starting. Retry: cinematic setup' >&2; exit 1; }
     CINEMATIC_MEDIA_ROOT="$MEDIA" python "$ROOT/scripts/setup-jellyfin.py" "http://127.0.0.1:$PORT/jellyfin"
-    wizard_status="$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:8096/Startup/Configuration || true)"
+    wizard_status='000'
+    for _ in {1..45}; do
+      wizard_status="$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' "$JF_URL/Startup/Configuration" || true)"
+      [[ "$wizard_status" == 200 || "$wizard_status" == 404 ]] && break
+      sleep 2
+    done
     if [[ "$wizard_status" == 404 ]]; then
       if [[ "$BIND" == 127.0.0.1 ]]; then
         sed -i 's/^CINEMATIC_BIND=.*/CINEMATIC_BIND=0.0.0.0/' "$CONFIG"
