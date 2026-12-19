@@ -72,7 +72,12 @@ gateway_server() {
       env "LISTEN_ADDR=$BIND:$PORT" STATIC_DIR=/app/web "JELLYFIN_URL=$JF_URL" MEDIA_DIR=/media \
       CINEMATIC_CONFIG_DIR=/app/config /opt/cinematic/cinematic-gateway
   fi
-  exec env "LISTEN_ADDR=$BIND:$PORT" "STATIC_DIR=$ROOT/dist" "JELLYFIN_URL=$JF_URL" \
+  local static_dir="$ROOT/dist"
+  # When the checkout lives in Android shared storage, the installer builds
+  # from its private-storage copy (shared storage cannot host node_modules).
+  # Serve that compiled output while keeping build artifacts off shared media.
+  [[ -f "$PRIVATE/source/dist/index.html" ]] && static_dir="$PRIVATE/source/dist"
+  exec env "LISTEN_ADDR=$BIND:$PORT" "STATIC_DIR=$static_dir" "JELLYFIN_URL=$JF_URL" \
     "MEDIA_DIR=$MEDIA" "CINEMATIC_CONFIG_DIR=$PRIVATE/config" "$PRIVATE/bin/cinematic-gateway"
 }
 
@@ -265,10 +270,12 @@ PY
     wizard_status='000'
     for _ in {1..45}; do
       wizard_status="$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' "$JF_URL/Startup/Configuration" || true)"
-      [[ "$wizard_status" == 200 || "$wizard_status" == 404 ]] && break
+      # Jellyfin versions differ after the initial wizard: some return 404
+      # when the startup endpoint is gone, while others require auth (401).
+      [[ "$wizard_status" == 200 || "$wizard_status" == 401 || "$wizard_status" == 404 ]] && break
       sleep 2
     done
-    if [[ "$wizard_status" == 404 ]]; then
+    if [[ "$wizard_status" == 401 || "$wizard_status" == 404 ]]; then
       if [[ "$BIND" == 127.0.0.1 ]]; then
         sed -i 's/^CINEMATIC_BIND=.*/CINEMATIC_BIND=0.0.0.0/' "$CONFIG"
         echo 'First-run setup completed. Enabling LAN access.'
