@@ -8,7 +8,7 @@ On a fresh Jellyfin container, the installer uses Jellyfin's Startup API to set 
 
 The host port binds to a detected RFC1918 LAN IPv4 address; if none is found, it binds to `127.0.0.1`. This avoids publishing the gateway on every host interface by default. The optional Tailscale path installs/authenticates the Linux client and uses Tailscale Serve for tailnet-only HTTPS; it does not use Funnel and does not replace existing Serve rules.
 
-The app can also connect to an existing Jellyfin server by entering its base URL at sign-in. For a remote server, the browser must be able to reach it and the server must allow the relevant origin; same-origin use through this gateway is the simplest setup.
+The app signs in with Jellyfin Quick Connect: it displays a one-time code that the user approves in an already signed-in Jellyfin client. No Jellyfin username or password is entered into Cinematic. Quick Connect must be enabled on the Jellyfin server. The server base URL can be changed on the sign-in screen; for a remote server, the browser must be able to reach it and the server must allow the relevant origin. Same-origin use through this gateway is the simplest setup.
 
 ## Android Termux validation
 

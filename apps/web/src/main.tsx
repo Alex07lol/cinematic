@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ArrowLeft, ArrowRight, Check, ChevronDown, CircleHelp, Clapperboard, Clock3, Film, Home, Info, ListPlus, LogOut, Menu, MonitorPlay, Pause, Play, Search, Settings, ShieldCheck, SkipBack, SkipForward, Tv, Upload, Volume2, VolumeX, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, ChevronDown, Clapperboard, Clock3, Film, Home, Info, ListPlus, LogOut, Menu, MonitorPlay, Pause, Play, Search, Settings, ShieldCheck, SkipBack, SkipForward, Tv, Upload, Volume2, VolumeX, X } from 'lucide-react'
 import Hls from 'hls.js'
 import Showcase from './Showcase'
 import './style.css'
@@ -102,16 +102,9 @@ function App() {
     return () => { clearTimeout(timer); controller.abort() }
   }, [query, auth, api])
 
-  const signIn = async (server: string, username: string, password: string) => {
-    setBusy(true); setError('')
-    const normalized = server.trim().replace(/\/$/, '')
-    try {
-      const response = await fetch(`${normalized}/Users/AuthenticateByName`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'MediaBrowser Client="Cinematic", Device="Web browser", DeviceId="cinematic-web", Version="0.1.0"' }, body: JSON.stringify({ Username: username, Pw: password }) })
-      if (!response.ok) throw new Error(response.status === 401 ? 'That username or password was not accepted.' : `Could not connect to Jellyfin (${response.status}).`)
-      const data = await response.json(); const session = { token: data.AccessToken, user: data.User, server: normalized }
-      localStorage.setItem(authKey, JSON.stringify(session)); setAuth(session); setPage('Home')
-    } catch (e) { setError(e instanceof Error ? e.message : 'Could not connect to Jellyfin. Check the server address.') }
-    finally { setBusy(false) }
+  const acceptAuth = (server: string, data: { AccessToken: string; User: JfUser }) => {
+    const session = { token: data.AccessToken, user: data.User, server }
+    localStorage.setItem(authKey, JSON.stringify(session)); setAuth(session); setServerInput(server); setPage('Home'); setSettingsOpen(false)
   }
   const image = (item: JfItem, type: 'Primary' | 'Backdrop' = 'Primary', width = 480) => {
     const tag = type === 'Backdrop' ? item.BackdropImageTags?.[0] : item.ImageTags?.Primary
@@ -122,7 +115,7 @@ function App() {
   const toggleFavorite = async (item: JfItem) => { try { await api(`/Users/${auth!.user.Id}/FavoriteItems/${item.Id}`, { method: item.UserData?.IsFavorite ? 'DELETE' : 'POST' }); await refresh(); setSelected({ ...item, UserData: { ...item.UserData, IsFavorite: !item.UserData?.IsFavorite } }) } catch (e) { setError(String(e)) } }
 
   const nav = [{ label: 'Home', icon: Home }, { label: 'Movies', icon: Film }, { label: 'TV Shows', icon: Tv }, { label: 'Search', icon: Search }, { label: 'My List', icon: ListPlus }]
-  if (!auth) return <Login busy={busy} error={error} initialServer={serverInput} onSignIn={signIn} />
+  if (!auth) return <Login initialServer={serverInput} onAuthenticated={acceptAuth} />
 
   return <div className={`app ${tvMode ? 'tv-mode' : ''}`}>
     <header className="topbar">
@@ -152,15 +145,88 @@ function App() {
       {page === 'Search' && <section className="search-page"><p className="eyebrow">FIND SOMETHING TO WATCH</p><h1>Search your library</h1><div className="search-box"><Search size={21} /><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Titles, people, genres…" autoComplete="off" /><kbd>ESC</kbd></div>{query && <div className="search-results"><p className="result-count">{results.length} {results.length === 1 ? 'result' : 'results'}</p>{results.map(item => <button className="search-result" key={item.Id} onClick={() => item.Type === 'Person' ? setQuery(item.Name) : setSelected(item)}><img src={image(item)} /><span><b>{item.Name}</b><small>{item.ProductionYear || item.Type} · {item.Type}</small></span><ArrowRight size={17} /></button>)}</div>}</section>}
     </>}
     <footer className="footer"><span>Made for your movie nights.</span><span>Powered by Jellyfin <span className="footer-dot">·</span> Private by design</span></footer>
-    {settingsOpen && <SettingsModal auth={auth} serverInput={serverInput} setServerInput={setServerInput} onClose={() => setSettingsOpen(false)} onSignIn={signIn} onLogout={() => { localStorage.removeItem(authKey); setAuth(null); setSettingsOpen(false) }} onToggleTv={() => { const value = !tvMode; localStorage.setItem('cinematic.tv', String(value)); location.assign(value ? '/tv' : '/') }} />}
+    {settingsOpen && <SettingsModal auth={auth} initialServer={serverInput} onClose={() => setSettingsOpen(false)} onAuthenticated={acceptAuth} onLogout={() => { localStorage.removeItem(authKey); setAuth(null); setSettingsOpen(false) }} onToggleTv={() => { const value = !tvMode; localStorage.setItem('cinematic.tv', String(value)); location.assign(value ? '/tv' : '/') }} />}
     {uploadOpen && <UploadModal auth={auth} onClose={() => setUploadOpen(false)} onComplete={() => { void refresh() }} />}
     {playing && <Player item={playing} auth={auth} api={api} onClose={() => setPlaying(null)} onEnded={() => { setPlaying(null); void refresh() }} />}
   </div>
 }
 
-function Login({ busy, error, initialServer, onSignIn }: { busy: boolean; error: string; initialServer: string; onSignIn: (s: string, u: string, p: string) => Promise<void> }) {
-  const [server, setServer] = useState(initialServer); const [username, setUsername] = useState(''); const [password, setPassword] = useState('')
-  return <main className="login-shell"><div className="login-art"><div className="art-grain" /><div className="login-copy"><span className="brand-mark"><Clapperboard size={19} /></span><p className="eyebrow">A QUIETER KIND OF STREAMING</p><h1>Your stories.<br /><em>Your space.</em></h1><p>Your own collection, beautifully brought together. Sign in with your Jellyfin account to begin.</p><div className="login-note"><ShieldCheck size={16} /> Your account stays on your server.</div></div><div className="art-caption">A PERSONAL CINEMA, ANYWHERE</div></div><section className="login-form-wrap"><form className="login-form" onSubmit={e => { e.preventDefault(); void onSignIn(server, username, password) }}><p className="eyebrow">WELCOME BACK</p><h2>Sign in</h2><p className="form-sub">Use your existing Jellyfin account.</p><label>Server address<input value={server} onChange={e => setServer(e.target.value)} placeholder="http://192.168.1.20:8096" required /></label><label>Username<input value={username} onChange={e => setUsername(e.target.value)} autoComplete="username" required /></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" /></label>{error && <div className="form-error">{error}</div>}<button className="primary-button login-button" disabled={busy}>{busy ? 'Connecting…' : 'Continue'}<ArrowRight size={16} /></button><p className="login-help"><CircleHelp size={14} /> New to Jellyfin? Finish setup on your server first.</p></form><span className="login-version">CINEMATIC <i /> PERSONAL MEDIA, REIMAGINED</span></section></main>
+function QuickConnectPanel({ initialServer, compact = false, onAuthenticated }: { initialServer: string; compact?: boolean; onAuthenticated: (server: string, data: { AccessToken: string; User: JfUser }) => void }) {
+  const [server, setServer] = useState(initialServer)
+  const [code, setCode] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const request = useRef<AbortController | null>(null)
+
+  useEffect(() => () => request.current?.abort(), [])
+
+  const cancel = () => {
+    request.current?.abort(); request.current = null
+    setBusy(false); setPending(false); setCode('')
+  }
+
+  const start = async (event: React.FormEvent) => {
+    event.preventDefault()
+    cancel(); setError('')
+    const normalized = server.trim().replace(/\/$/, '')
+    if (!normalized) { setError('Enter your Jellyfin server address.'); return }
+    const controller = new AbortController(); request.current = controller; setBusy(true)
+    const headers = { Authorization: 'MediaBrowser Client="Cinematic", Device="Cinematic Web", DeviceId="cinematic-web", Version="0.1.0"' }
+    try {
+      const enabledResponse = await fetch(`${normalized}/QuickConnect/Enabled`, { headers, signal: controller.signal })
+      if (!enabledResponse.ok) throw new Error(enabledResponse.status === 401 ? 'Enable Quick Connect in the Jellyfin dashboard, then try again.' : `Could not connect to Jellyfin (${enabledResponse.status}).`)
+      if (!(await enabledResponse.json())) throw new Error('Enable Quick Connect in the Jellyfin dashboard, then try again.')
+
+      const initOptions: RequestInit = { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: '{}', signal: controller.signal }
+      let initResponse = await fetch(`${normalized}/QuickConnect/Initiate`, initOptions)
+      // Older Jellyfin releases exposed the initiation endpoint as GET only.
+      if (initResponse.status === 404 || initResponse.status === 405) initResponse = await fetch(`${normalized}/QuickConnect/Initiate`, { headers, signal: controller.signal })
+      if (!initResponse.ok) throw new Error(`Could not create a Quick Connect code (${initResponse.status}).`)
+      const challenge = await initResponse.json() as { Code?: string; Secret?: string; Authenticated?: boolean }
+      if (!challenge.Code || !challenge.Secret) throw new Error('Jellyfin returned an incomplete Quick Connect code.')
+      setCode(challenge.Code); setPending(true)
+
+      const expiresAt = Date.now() + 10 * 60 * 1000
+      while (Date.now() < expiresAt && !controller.signal.aborted) {
+        await new Promise<void>((resolve, reject) => {
+          const onAbort = () => { window.clearTimeout(timer); reject(new DOMException('Cancelled', 'AbortError')) }
+          const timer = window.setTimeout(() => { controller.signal.removeEventListener('abort', onAbort); resolve() }, 5000)
+          controller.signal.addEventListener('abort', onAbort, { once: true })
+        })
+        const stateResponse = await fetch(`${normalized}/QuickConnect/Connect?secret=${encodeURIComponent(challenge.Secret)}`, { headers, signal: controller.signal, cache: 'no-store' })
+        if (!stateResponse.ok) throw new Error(`Quick Connect status check failed (${stateResponse.status}).`)
+        const state = await stateResponse.json() as { Authenticated?: boolean }
+        if (!state.Authenticated) continue
+
+        const authResponse = await fetch(`${normalized}/Users/AuthenticateWithQuickConnect`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ Secret: challenge.Secret }), signal: controller.signal })
+        if (!authResponse.ok) throw new Error(`Jellyfin could not complete sign-in (${authResponse.status}).`)
+        onAuthenticated(normalized, await authResponse.json())
+        request.current = null; setPending(false); return
+      }
+      if (!controller.signal.aborted) throw new Error('This Quick Connect code expired. Generate a new code and try again.')
+    } catch (e) {
+      if (!(e instanceof DOMException && e.name === 'AbortError')) setError(e instanceof Error ? e.message : 'Could not connect to Jellyfin.')
+    } finally {
+      if (request.current === controller) {
+        request.current = null
+        setBusy(false); setPending(false)
+      }
+    }
+  }
+
+  return <form className={`login-form quick-connect-form ${compact ? 'quick-connect-compact' : ''}`} onSubmit={start}>
+    {!compact && <><p className="eyebrow">WELCOME BACK</p><h2>Connect with Jellyfin</h2><p className="form-sub">Approve a one-time code on a device already signed in to Jellyfin.</p></>}
+    <label>Jellyfin server<input value={server} onChange={e => setServer(e.target.value)} placeholder="http://192.168.1.20:8096" required disabled={busy} /></label>
+    {code && <div className="quick-connect-code" aria-live="polite"><span>Enter this code in an already signed-in Jellyfin app</span><strong aria-label={`Quick Connect code ${code}`}>{code}</strong><small>{pending ? 'Waiting for approval…' : ''}</small></div>}
+    {error && <div className="form-error">{error}</div>}
+    <div className="quick-connect-actions"><button className="primary-button login-button" disabled={busy}>{pending ? 'Waiting for approval…' : busy ? 'Connecting…' : code ? 'Generate a new code' : 'Get Quick Connect code'}<ArrowRight size={16} /></button>{pending && <button type="button" className="secondary-button" onClick={cancel}>Cancel</button>}</div>
+    {!compact && <p className="login-help"><ShieldCheck size={14} /> Approve the code on a device already signed in to Jellyfin.</p>}
+  </form>
+}
+
+function Login({ initialServer, onAuthenticated }: { initialServer: string; onAuthenticated: (server: string, data: { AccessToken: string; User: JfUser }) => void }) {
+  return <main className="login-shell"><div className="login-art"><div className="art-grain" /><div className="login-copy"><span className="brand-mark"><Clapperboard size={19} /></span><p className="eyebrow">A QUIETER KIND OF STREAMING</p><h1>Your stories.<br /><em>Your space.</em></h1><p>Your own collection, beautifully brought together. Approve a one-time code with Jellyfin to begin.</p><div className="login-note"><ShieldCheck size={16} /> Your account stays on your server.</div></div><div className="art-caption">A PERSONAL CINEMA, ANYWHERE</div></div><section className="login-form-wrap"><QuickConnectPanel initialServer={initialServer} onAuthenticated={onAuthenticated} /><span className="login-version">CINEMATIC <i /> PERSONAL MEDIA, REIMAGINED</span></section></main>
 }
 
 function Row({ title, items, image, onOpen, onPlay, progress = false }: { title: string; items: JfItem[]; image: (i: JfItem) => string; onOpen: (i: JfItem) => void; onPlay: (i: JfItem) => void; progress?: boolean }) {
@@ -283,12 +349,12 @@ function Player({ item, auth, api, onClose, onEnded }: { item: JfItem; auth: Aut
   </div>
 }
 
-function SettingsModal({ auth, serverInput, setServerInput, onClose, onSignIn, onLogout, onToggleTv }: { auth: Auth; serverInput: string; setServerInput: (s: string) => void; onClose: () => void; onSignIn: (s: string, u: string, p: string) => Promise<void>; onLogout: () => void; onToggleTv: () => void }) {
-  const [newServer, setNewServer] = useState(serverInput); const [username, setUsername] = useState(auth.user.Name); const [password, setPassword] = useState(''); const [reconnect, setReconnect] = useState(false)
+function SettingsModal({ auth, initialServer, onClose, onAuthenticated, onLogout, onToggleTv }: { auth: Auth; initialServer: string; onClose: () => void; onAuthenticated: (server: string, data: { AccessToken: string; User: JfUser }) => void; onLogout: () => void; onToggleTv: () => void }) {
+  const [newServer, setNewServer] = useState(initialServer); const [reconnect, setReconnect] = useState(false)
   const [aiKey, setAiKey] = useState(''); const [visionModel, setVisionModel] = useState('openrouter/auto'); const [imageModel, setImageModel] = useState('bytedance-seed/seedream-4.5'); const [aiConfigured, setAiConfigured] = useState(false); const [aiMessage, setAiMessage] = useState(''); const [savingAI, setSavingAI] = useState(false)
   useEffect(() => { const headers = { Authorization: `MediaBrowser Client="Cinematic", Device="Web", DeviceId="cinematic-web", Version="0.1.0", Token="${auth.token}"` }; void fetch('/api/settings/openrouter', { headers }).then(r => r.ok ? r.json() : null).then(x => { setAiConfigured(!!x?.configured); if (x?.visionModel) setVisionModel(x.visionModel); if (x?.imageModel) setImageModel(x.imageModel) }).catch(() => undefined) }, [auth.token])
   const saveAI = async () => { setSavingAI(true); setAiMessage(''); try { const response = await fetch('/api/settings/openrouter', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `MediaBrowser Client="Cinematic", Device="Web", DeviceId="cinematic-web", Version="0.1.0", Token="${auth.token}"` }, body: JSON.stringify({ key: aiKey, visionModel, imageModel }) }); if (!response.ok) throw new Error(await response.text()); setAiConfigured(true); setAiKey(''); setAiMessage('OpenRouter key saved on this server.') } catch (e) { setAiMessage(e instanceof Error ? e.message : 'Could not save key.') } finally { setSavingAI(false) } }
-  return <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}><section className="settings-modal"><button className="modal-close" onClick={onClose}><X size={20} /></button><p className="eyebrow">YOUR ACCOUNT</p><h2>Welcome, {auth.user.Name}</h2><p className="form-sub">Connected to <b>{auth.server}</b></p><div className="settings-divider" /><div className="setting-line"><span><b>TV mode</b><small>Large cards and remote friendly navigation</small></span><button className="secondary-button compact" onClick={onToggleTv}><Tv size={16} /> Open TV mode</button></div>{auth.user.Policy?.IsAdministrator && auth.server === `${location.origin}/jellyfin` && <div className="ai-settings"><h3>OpenRouter media assistant</h3><p>Used to identify uploaded movies from sample frames and create original poster artwork. Your full video stays on this server.</p><label>API key<input type="password" value={aiKey} onChange={e => setAiKey(e.target.value)} placeholder={aiConfigured ? 'Saved securely · enter a new key to replace' : 'sk-or-…'} autoComplete="new-password" /></label><div className="model-fields"><label>Vision model<input value={visionModel} onChange={e => setVisionModel(e.target.value)} /></label><label>Poster model<input value={imageModel} onChange={e => setImageModel(e.target.value)} /></label></div><button className="secondary-button compact" disabled={!aiKey || savingAI} onClick={() => void saveAI()}>{savingAI ? 'Saving…' : 'Save OpenRouter key'}</button>{aiMessage && <small className="ai-message">{aiMessage}</small>}</div>}<div className="setting-line"><span><b>Switch server or account</b><small>Connect another Jellyfin server</small></span><button className="secondary-button compact" onClick={() => setReconnect(!reconnect)}><Settings size={15} /> Configure</button></div>{reconnect && <form className="reconnect-form" onSubmit={e => { e.preventDefault(); void onSignIn(newServer, username, password) }}><input value={newServer} onChange={e => { setNewServer(e.target.value); setServerInput(e.target.value) }} placeholder="Server address" /><input value={username} onChange={e => setUsername(e.target.value)} placeholder="Username" /><input type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="Password" /><button className="primary-button">Connect</button></form>}<button className="logout-button" onClick={onLogout}><LogOut size={16} /> Sign out</button></section></div>
+  return <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}><section className="settings-modal"><button className="modal-close" onClick={onClose}><X size={20} /></button><p className="eyebrow">YOUR ACCOUNT</p><h2>Welcome, {auth.user.Name}</h2><p className="form-sub">Connected to <b>{auth.server}</b></p><div className="settings-divider" /><div className="setting-line"><span><b>TV mode</b><small>Large cards and remote friendly navigation</small></span><button className="secondary-button compact" onClick={onToggleTv}><Tv size={16} /> Open TV mode</button></div>{auth.user.Policy?.IsAdministrator && auth.server === `${location.origin}/jellyfin` && <div className="ai-settings"><h3>OpenRouter media assistant</h3><p>Used to identify uploaded movies from sample frames and create original poster artwork. Your full video stays on this server.</p><label>API key<input type="password" value={aiKey} onChange={e => setAiKey(e.target.value)} placeholder={aiConfigured ? 'Saved securely · enter a new key to replace' : 'sk-or-…'} autoComplete="new-password" /></label><div className="model-fields"><label>Vision model<input value={visionModel} onChange={e => setVisionModel(e.target.value)} /></label><label>Poster model<input value={imageModel} onChange={e => setImageModel(e.target.value)} /></label></div><button className="secondary-button compact" disabled={!aiKey || savingAI} onClick={() => void saveAI()}>{savingAI ? 'Saving…' : 'Save OpenRouter key'}</button>{aiMessage && <small className="ai-message">{aiMessage}</small>}</div>}<div className="setting-line"><span><b>Switch server or account</b><small>Connect another Jellyfin server</small></span><button className="secondary-button compact" onClick={() => setReconnect(!reconnect)}><Settings size={15} /> Configure</button></div>{reconnect && <div className="reconnect-form"><QuickConnectPanel initialServer={newServer} compact onAuthenticated={onAuthenticated} /></div>}<button className="logout-button" onClick={onLogout}><LogOut size={16} /> Sign out</button></section></div>
 }
 
 function UploadModal({ auth, onClose, onComplete }: { auth: Auth; onClose: () => void; onComplete: () => void }) {

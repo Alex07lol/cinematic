@@ -68,7 +68,7 @@ During playback, the player offers Auto/original and source-bounded quality caps
 ## Features in this release
 
 - Cinematic dark responsive home, collection pages, detail pages, search, mobile layout, and a remote-oriented `/tv` presentation.
-- Jellyfin password authentication, per-user library queries, search, continue watching, favorites, watched state, and library refresh.
+- Jellyfin Quick Connect sign-in without entering a username or password in Cinematic, per-user library queries, search, continue watching, favorites, watched state, and library refresh.
 - Jellyfin playback-info negotiation, HTML video/HLS.js playback, resume position, start/progress/stop reporting, basic seek/volume/fullscreen/subtitle controls, and keyboard shortcuts.
 - Local-network administrator uploads with streamed temporary files, FFprobe resolution inspection, OpenRouter frame-based title matching, duplicate-resolution checks, and optional generated posters.
 - Same-origin Go gateway with Jellyfin reverse proxy, WebSocket and byte-range support from Go's reverse proxy, SPA routes, health endpoint, and security response headers.
